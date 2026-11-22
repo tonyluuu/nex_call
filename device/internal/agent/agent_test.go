@@ -521,3 +521,73 @@ func TestAnnounceSkippedWhenCallerLeaves(t *testing.T) {
 	}
 	t.Fatalf("held=%v muted=%v", h.media.isHeld(), h.media.isMuted())
 }
+
+func waitAnnounce(t *testing.T, started <-chan string) string {
+	t.Helper()
+	select {
+	case name := <-started:
+		return name
+	case <-time.After(2 * time.Second):
+		t.Fatal("announce did not start")
+	}
+	return ""
+}
+
+// 上一次提示结束时网页还没进媒体房间，prompted 会留下。再次进入必须重新响，并放行网页。
+func TestIncomingPromptsAgainAfterUnansweredPrompt(t *testing.T) {
+	gate := &gateAnnouncer{started: make(chan string, 2), release: make(chan struct{})}
+	h := start(t, Config{DeviceID: "pi1", Announce: gate})
+	h.joinRoom()
+
+	h.msgs <- signal.Message{Type: "incoming", From: "alice"}
+	if name := waitAnnounce(t, gate.started); name != "alice" {
+		t.Fatalf("name %s", name)
+	}
+	close(gate.release)
+	if m := h.waitSent("ready"); m.Room != "device-pi1" {
+		t.Fatalf("ready %+v", m)
+	}
+
+	h.msgs <- signal.Message{Type: "incoming", From: "bob"}
+	if name := waitAnnounce(t, gate.started); name != "bob" {
+		t.Fatalf("name %s", name)
+	}
+}
+
+// 媒体房间还没连上时，提示音放完也要发 ready，否则网页会一直等。
+func TestAnnounceReadyBeforeMediaConnected(t *testing.T) {
+	gate := &gateAnnouncer{started: make(chan string, 1), release: make(chan struct{})}
+	h := start(t, Config{DeviceID: "pi1", Announce: gate})
+	h.msgs <- signal.Message{Type: "incoming", From: "alice"}
+	if name := waitAnnounce(t, gate.started); name != "alice" {
+		t.Fatalf("name %s", name)
+	}
+	close(gate.release)
+	h.waitSent("ready")
+}
+
+// LiveKit 里还留着上次的参与者时，新的来电也要响。网页要等这次 ready 才会进来。
+func TestIncomingPromptsWhenLiveKitStillOccupied(t *testing.T) {
+	gate := &gateAnnouncer{started: make(chan string, 2), release: make(chan struct{})}
+	h := start(t, Config{DeviceID: "pi1", Announce: gate})
+	h.joinRoom()
+
+	h.msgs <- signal.Message{Type: "incoming", From: "alice"}
+	if name := waitAnnounce(t, gate.started); name != "alice" {
+		t.Fatalf("name %s", name)
+	}
+	gate.release <- struct{}{}
+	h.waitSent("ready")
+
+	h.media.occ <- 1
+	h.wait(Active)
+
+	h.msgs <- signal.Message{Type: "incoming", From: "cara"}
+	if name := waitAnnounce(t, gate.started); name != "cara" {
+		t.Fatalf("name %s", name)
+	}
+	if !h.media.isHeld() {
+		t.Fatal("call audio should stay held while the new prompt plays")
+	}
+	gate.release <- struct{}{}
+}

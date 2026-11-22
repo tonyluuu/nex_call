@@ -251,8 +251,10 @@ func (a *Agent) onMessage(m signal.Message) {
 			default:
 			}
 		}
-		// 网页要等提示音放完才进房间，所以人数还没变就要开始念。
-		if !a.announcing && !a.prompted && a.remote == 0 {
+		// 服务端只在房间里还没有网页用户时发 incoming，网页要等 ready 才进媒体房间。
+		// 不能再看 prompted 或当前人数：上一次提示结束时网页还没进房，这两个标志会留下，
+		// 之后每次进入都不再出声，ready 也不发，网页就一直停在等待。
+		if !a.announcing {
 			a.prompted = true
 			if a.cfg.Announce == nil {
 				a.send(signal.Message{Type: "ready", Room: a.room})
@@ -430,11 +432,20 @@ func (a *Agent) syncAssistant() {
 }
 
 func (a *Agent) closeMedia() {
+	// 提示音还在播时媒体连接断了，进行中的 announceDone 会因序号对不上被丢掉。
+	// 这里要把等待中的网页放进去，否则下一次进入也不会再响。
+	wasAnnouncing := a.announcing
 	a.joinSeq++
 	a.joining = false
+	a.announcing = false
+	a.holding = false
+	a.waitName = nil
 	if a.media != nil {
 		a.media.Close()
 		a.media = nil
+	}
+	if wasAnnouncing {
+		a.send(signal.Message{Type: "ready", Room: a.room})
 	}
 	a.syncAssistant()
 }
@@ -538,13 +549,16 @@ func (a *Agent) onEvent(ev any) {
 		}
 		a.applyMute()
 	case announceDone:
-		if e.seq != a.joinSeq || a.media == nil {
+		if e.seq != a.joinSeq {
 			return
 		}
 		a.announcing = false
 		a.holding = false
 		a.waitName = nil
-		a.holdMedia(false)
+		if a.media != nil {
+			a.holdMedia(false)
+		}
+		// 媒体房间还没连上时也要通知网页，否则提示音放完了对方仍停在等待。
 		a.send(signal.Message{Type: "ready", Room: a.room})
 		a.applyMute()
 	case volumePoll:
