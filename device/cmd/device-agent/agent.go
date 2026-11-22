@@ -14,6 +14,7 @@ import (
 	"nexcall/device/internal/rtc"
 	"nexcall/device/internal/signal"
 	"nexcall/device/internal/volume"
+	"nexcall/device/internal/xiaozhi"
 )
 
 func runAgent(ctx context.Context, cfg *config.Config) error {
@@ -40,6 +41,21 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 	defer panel.Close()
 
 	opts := sessionOptions(cfg)
+	var voice agent.Assistant
+	if cfg.XiaozhiEnabled {
+		client, err := xiaozhi.New(xiaozhi.Config{
+			OTAURL:     cfg.XiaozhiOTAURL,
+			StateDir:   cfg.XiaozhiStateDir,
+			StatusFile: cfg.XiaozhiStatusFile,
+		})
+		if err != nil {
+			return err
+		}
+		go client.Run(ctx)
+		opts.Assistant = client
+		voice = client
+		slog.Info("xiaozhi enabled", "ota", cfg.XiaozhiOTAURL)
+	}
 	join := func(url, token string) (agent.Media, error) {
 		return rtc.Join(url, token, opts)
 	}
@@ -48,9 +64,11 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 		speaker = announce.New(cfg.MusicURL)
 	}
 	a := agent.New(agent.Config{
-		DeviceID:   cfg.DeviceID,
-		CallTarget: cfg.CallTarget,
-		Announce:   speaker,
+		DeviceID:       cfg.DeviceID,
+		CallTarget:     cfg.CallTarget,
+		Announce:       speaker,
+		Assistant:      voice,
+		XiaozhiControl: cfg.XiaozhiControlFile,
 	}, sig, join, panel, volume.New(cfg.VolumeSink, cfg.VolumeSource))
 	if cfg.CallStateFile != "" {
 		writeCallState(cfg.CallStateFile, agent.Offline)

@@ -28,6 +28,7 @@ from levels import (
     supported_aec_keys,
 )
 from record import AEC_SINK, AEC_SOURCE, RAW_SOURCE, MicMeter, RecordError, Recorder, source_names
+from xiaozhi_status import next_xiaozhi_control, read_xiaozhi_status, write_xiaozhi_control
 
 try:
     from mutagen.mp3 import MP3
@@ -39,6 +40,8 @@ REC_DIR = os.path.join(MUSIC_DIR, "recordings")
 PA_CONFIG = os.path.expanduser("~/.config/pulse/default.pa")
 MUSIC_PORT = int(os.environ.get("MUSIC_PORT", "8090"))
 CALL_STATE_FILE = os.environ.get("CALL_STATE_FILE", "/run/nexcall/call-state")
+XIAOZHI_STATUS_FILE = os.environ.get("XIAOZHI_STATUS_FILE", "/run/nexcall/xiaozhi-status")
+XIAOZHI_CONTROL_FILE = os.environ.get("XIAOZHI_CONTROL_FILE", "/run/nexcall/xiaozhi-control")
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "50"))
 SETTINGS_FILE = os.path.join(MUSIC_DIR, ".settings.json")
 MODES = ("sequential", "shuffle", "repeat_one")
@@ -356,13 +359,19 @@ def read_call_state():
 
 def watch_calls():
     last = read_call_state()
+    last_speaking = False
     while True:
         time.sleep(1)
         state = read_call_state()
         if state == "active" and last != "active":
             player.pause_for_call()
             recorder.stop()
+        speaking = read_xiaozhi_status(XIAOZHI_STATUS_FILE).get("phase") == "speaking"
+        # 和小智叠在一起时先停。说完不自动继续，和来电时一样。
+        if speaking and not last_speaking:
+            player.pause_for_call()
         last = state
+        last_speaking = speaking
 
 
 def list_tracks():
@@ -497,6 +506,7 @@ def state():
     data = player.snapshot()
     data["tracks"] = [i for i in map(track_info, list_tracks()) if i]
     data["call"] = read_call_state()
+    data["xiaozhi"] = xiaozhi_state()
     data["storage"] = storage_usage(data["tracks"])
     data["recording"] = recorder.status()
     data["recordings"] = recorder.items()
@@ -514,6 +524,61 @@ def state():
         data["levelsError"] = str(exc)
     data["announce"] = announce_config()
     return jsonify(data)
+
+
+def xiaozhi_pref():
+    data = load_settings()
+    voice = data.get("xiaozhiVoice", True)
+    restart = data.get("xiaozhiRestart", 0)
+    if not isinstance(voice, bool):
+        voice = True
+    if isinstance(restart, bool) or not isinstance(restart, int) or restart < 0:
+        restart = 0
+    return voice, restart
+
+
+def xiaozhi_state():
+    """状态文件给阶段，设置给语音开关。没开小智时 phase 为空，开关仍可读。"""
+    if not os.path.exists(XIAOZHI_CONTROL_FILE):
+        try:
+            publish_xiaozhi_control()
+        except OSError as exc:
+            log.warning("xiaozhi control: %s", exc)
+    status = read_xiaozhi_status(XIAOZHI_STATUS_FILE)
+    voice, _ = xiaozhi_pref()
+    status["voice"] = voice
+    return status
+
+
+def publish_xiaozhi_control():
+    voice, restart = xiaozhi_pref()
+    write_xiaozhi_control(XIAOZHI_CONTROL_FILE, voice, restart)
+    return {"voice": voice, "restart": restart}
+
+
+def ensure_xiaozhi_control():
+    """device-agent 才创建 /run/nexcall，音乐服务可能先起来，所以多试几次。"""
+    last = None
+    for _ in range(40):
+        try:
+            publish_xiaozhi_control()
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(0.25)
+    log.warning("xiaozhi control: %s", last)
+
+
+def update_xiaozhi(body):
+    voice, restart = xiaozhi_pref()
+    voice, restart = next_xiaozhi_control(voice, restart, body)
+    save_settings({"xiaozhiVoice": voice, "xiaozhiRestart": restart})
+    try:
+        write_xiaozhi_control(XIAOZHI_CONTROL_FILE, voice, restart)
+    except OSError as exc:
+        log.warning("xiaozhi control: %s", exc)
+        raise
+    return {"voice": voice, "restart": restart}
 
 
 def announce_config():
@@ -788,6 +853,23 @@ def cover():
     return Response(data, mimetype=mime, headers={"Cache-Control": "max-age=86400"})
 
 
+@app.get("/api/xiaozhi")
+def xiaozhi_get():
+    return jsonify(xiaozhi_state())
+
+
+@app.post("/api/xiaozhi")
+def xiaozhi_update():
+    body = request.get_json(silent=True) or {}
+    try:
+        saved = update_xiaozhi(body)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except OSError as exc:
+        return jsonify(error="写不了小智开关：" + str(exc)), 500
+    return jsonify(saved)
+
+
 @app.post("/api/announce/settings")
 def announce_settings():
     body = request.get_json(silent=True) or {}
@@ -1037,6 +1119,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.makedirs(MUSIC_DIR, exist_ok=True)
     os.makedirs(REC_DIR, exist_ok=True)
+    threading.Thread(target=ensure_xiaozhi_control, daemon=True).start()
     threading.Thread(target=watch_calls, daemon=True).start()
     log.info("music player on :%d, dir %s", MUSIC_PORT, MUSIC_DIR)
     app.run(host="0.0.0.0", port=MUSIC_PORT, threaded=True)

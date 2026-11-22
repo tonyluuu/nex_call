@@ -52,6 +52,13 @@ type Config struct {
 	LiveKitURL string
 	Token      string
 	TestTone   bool
+
+	// XiaozhiEnabled 为 true 时，房间空闲就连接官方小智云。
+	XiaozhiEnabled     bool
+	XiaozhiOTAURL      string
+	XiaozhiStateDir    string
+	XiaozhiStatusFile  string
+	XiaozhiControlFile string
 }
 
 func env(key, def string) string {
@@ -136,6 +143,12 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&c.LiveKitURL, "livekit-url", env("LIVEKIT_URL", ""), "直连模式：LiveKit 地址 wss://IP")
 	fs.StringVar(&c.Token, "token", env("LIVEKIT_TOKEN", ""), "直连模式：LiveKit Token")
 	fs.BoolVar(&c.TestTone, "test-tone", envBool("TEST_TONE", false), "用 440Hz 测试音代替麦克风 [TEST_TONE]")
+
+	fs.BoolVar(&c.XiaozhiEnabled, "xiaozhi", envBool("XIAOZHI_ENABLED", false), "房间空闲时连接官方小智云 [XIAOZHI_ENABLED]")
+	fs.StringVar(&c.XiaozhiOTAURL, "xiaozhi-ota-url", env("XIAOZHI_OTA_URL", "https://api.tenclass.net/xiaozhi/ota/"), "小智 OTA 地址 [XIAOZHI_OTA_URL]")
+	fs.StringVar(&c.XiaozhiStateDir, "xiaozhi-state-dir", env("XIAOZHI_STATE_DIR", "/var/lib/nexcall"), "小智身份和令牌目录 [XIAOZHI_STATE_DIR]")
+	fs.StringVar(&c.XiaozhiStatusFile, "xiaozhi-status-file", env("XIAOZHI_STATUS_FILE", "/run/nexcall/xiaozhi-status"), "小智状态文件，音乐页读取 [XIAOZHI_STATUS_FILE]")
+	fs.StringVar(&c.XiaozhiControlFile, "xiaozhi-control-file", env("XIAOZHI_CONTROL_FILE", "/run/nexcall/xiaozhi-control"), "音乐页写入的小智语音开关 [XIAOZHI_CONTROL_FILE]")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err

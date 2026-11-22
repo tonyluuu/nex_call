@@ -41,12 +41,24 @@ type Mixer interface {
 	Set(speaker, mic *int) (speakerOut, micOut int, err error)
 }
 
+// Assistant 是房间空闲时的小智会话。有人进房或正在播来电提示时要停掉。
+// Restart 重新连接小智，不退出房间。
+type Assistant interface {
+	Pause()
+	Resume()
+	Restart()
+}
+
 type Config struct {
 	DeviceID string
 	// CallTarget 短按提醒的 Web 用户名，空表示提醒所有在线用户
 	CallTarget string
 	// Announce 来电提示。为空则人数一变就接通。
 	Announce Announcer
+	// Assistant 为空表示没开小智。
+	Assistant Assistant
+	// XiaozhiControl 是音乐页写的开关文件。空表示不读，语音保持打开。
+	XiaozhiControl string
 }
 
 type State int
@@ -94,31 +106,37 @@ type volumePoll struct{}
 // volumePollEvery 是检查本机音量是否被别处改过的间隔。
 var volumePollEvery = time.Second
 
-type Agent struct {
-	cfg  Config
-	sig  Signaler
-	join JoinFunc
-	ind  Indicator
-	mix  Mixer
+type xiaozhiPoll struct{}
 
-	ctx        context.Context
-	events     chan any
-	online     bool
-	state      State
-	room       string
-	url        string
-	token      string
-	media      Media
-	joinSeq    int
-	joining    bool
-	remote     int
-	userMuted  bool
-	caller     string
-	holding    bool
-	announcing bool
-	prompted     bool
-	waitName     chan string
-	OnState      func(State)
+// xiaozhiPollEvery 是读取音乐页语音开关的间隔。
+var xiaozhiPollEvery = 300 * time.Millisecond
+
+type Agent struct {
+	cfg       Config
+	sig       Signaler
+	join      JoinFunc
+	ind       Indicator
+	mix       Mixer
+	assistant Assistant
+
+	ctx            context.Context
+	events         chan any
+	online         bool
+	state          State
+	room           string
+	url            string
+	token          string
+	media          Media
+	joinSeq        int
+	joining        bool
+	remote         int
+	userMuted      bool
+	caller         string
+	holding        bool
+	announcing     bool
+	prompted       bool
+	waitName       chan string
+	OnState        func(State)
 	volumeKnown    bool
 	lastSpeaker    int
 	lastMic        int
@@ -126,16 +144,24 @@ type Agent struct {
 	pendingSpeaker int
 	pendingMic     int
 	beepGen        int
+	voiceOn        bool
+	controlSeen    bool
+	restartSeen    int
 }
 
 func New(cfg Config, sig Signaler, join JoinFunc, ind Indicator, mix Mixer) *Agent {
-	return &Agent{cfg: cfg, sig: sig, join: join, ind: ind, mix: mix, events: make(chan any, 8)}
+	return &Agent{
+		cfg: cfg, sig: sig, join: join, ind: ind, mix: mix,
+		assistant: cfg.Assistant, events: make(chan any, 8),
+		voiceOn: true,
+	}
 }
 
 func (a *Agent) Run(ctx context.Context, msgs <-chan signal.Message, presses <-chan gpio.Press) {
 	a.ctx = ctx
 	a.updateLED()
 	go a.watchVolume(ctx)
+	go a.watchXiaozhi(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -374,10 +400,12 @@ func (a *Agent) applyMute() {
 	}
 	if !a.online {
 		a.setState(Offline)
+		a.syncAssistant()
 		return
 	}
 	if a.remote > 0 && !a.holding {
 		a.setState(Active)
+		a.syncAssistant()
 		return
 	}
 	if a.remote == 0 {
@@ -386,6 +414,19 @@ func (a *Agent) applyMute() {
 	if !a.holding {
 		a.setState(Idle)
 	}
+	a.syncAssistant()
+}
+
+// syncAssistant 只在语音开关打开、已经进房、没有网页用户、也没在播来电提示时让小智听。
+func (a *Agent) syncAssistant() {
+	if a.assistant == nil {
+		return
+	}
+	if a.voiceOn && a.online && a.media != nil && a.remote == 0 && !a.holding && !a.announcing {
+		a.assistant.Resume()
+		return
+	}
+	a.assistant.Pause()
 }
 
 func (a *Agent) closeMedia() {
@@ -395,6 +436,7 @@ func (a *Agent) closeMedia() {
 		a.media.Close()
 		a.media = nil
 	}
+	a.syncAssistant()
 }
 
 func (a *Agent) post(ev any) {
@@ -509,6 +551,8 @@ func (a *Agent) onEvent(ev any) {
 		if a.online && a.mix != nil {
 			a.readVolume()
 		}
+	case xiaozhiPoll:
+		a.applyXiaozhiControl()
 	case speakerBeep:
 		a.playSpeakerBeep(e.gen)
 	case volumeDone:

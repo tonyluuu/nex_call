@@ -10,9 +10,14 @@ Type=simple
 User=orangepi
 SupplementaryGroups=audio gpio
 EnvironmentFile=/etc/nexcall/device.env
-# /run/nexcall/call-state 记录通话状态，音乐播放器据此在通话开始时暂停
+# /run/nexcall/call-state 记录通话状态，音乐播放器据此在通话开始时暂停。
+# /run/nexcall/xiaozhi-status 给音乐页显示小智验证码和聆听状态。
+# /run/nexcall/xiaozhi-control 由音乐页写入语音开关和重启序号。
 RuntimeDirectory=nexcall
 RuntimeDirectoryMode=0755
+# 小智的设备身份和访问令牌写在 /var/lib/nexcall，权限只给本服务用户。
+StateDirectory=nexcall
+StateDirectoryMode=0700
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
 ExecStartPre=/bin/sh -c 'sock="$${XDG_RUNTIME_DIR}/pulse/native"; i=0; while [ ! -S "$$sock" ] && [ "$$i" -lt 30 ]; do i=$$((i+1)); sleep 1; done; if [ ! -S "$$sock" ]; then echo "等待音频套接字超时: $$sock" >&2; exit 1; fi'

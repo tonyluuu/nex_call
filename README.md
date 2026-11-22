@@ -5,8 +5,9 @@
 ```
 nex_call/
   server/   call-server（Go）：登录、设备注册、呼叫信令、LiveKit Token、SQLite 通话记录
-  device/   device-agent（Go，arm64）：PipeWire 或 PulseAudio 音频 + Opus + LiveKit，按键/LED，断线重连
-  web/      网页端（Vite + TypeScript + livekit-client）
+  device/   device-agent（Go，arm64）：PipeWire 或 PulseAudio 音频 + Opus + LiveKit，按键/LED，断线重连；房间空闲时可连官方小智云
+  web/      网页端（Vite + TypeScript + livekit-client）：通话、通话记录、管理
+  music/    香橙派本地网页（Flask，:8090）：音乐播放、小智AI、通话设置
   deploy/   docker-compose、Caddyfile、livekit.yaml、IP 证书脚本；device/ 下是香橙派的配置和脚本
 ```
 
@@ -119,9 +120,10 @@ device-agent -livekit-url wss://<公网IP>/nexcall -token <TOKEN> [-test-tone]
 
 ### 香橙派音乐与通话设置（可选）
 
-`music/` 是一个独立的 Flask 小服务，浏览器打开 `http://<香橙派IP>:8090`。页面分成两个标签：
+`music/` 是一个独立的 Flask 小服务，浏览器打开 `http://<香橙派IP>:8090`。页面分成三个标签。刷新留在当前标签；新开的浏览器标签从「音乐播放」开始。
 
-- **音乐播放**：拖拽上传、删除 MP3，播放、暂停、拖动进度、上一曲 / 下一曲（播完自动下一曲），并显示封面、标签和存储空间占用。声音走 `echo-cancel-sink`，通话时不会把音乐回传给网页。音乐在播放或暂停时，切到通话设置仍保留底部播放条；已经停止时隐藏。
+- **音乐播放**：拖拽上传、删除 MP3，播放、暂停、拖动进度、上一曲 / 下一曲（播完自动下一曲），并显示封面、标签和存储空间占用。声音走 `echo-cancel-sink`，通话时不会把音乐回传给网页。音乐在播放或暂停时，切到其他标签仍保留底部播放条；已经停止时隐藏。
+- **小智AI**：语音开关、重启、小智控制台、连接状态和验证码。语音关闭时提示「打开语音时可实时与小智进行通话」。打开语音或点重启后先显示灰色的「连接中」，进入「聆听中」或「说话中」后指示灯变绿。聆听中时显示麦克风电平。卡片下面是对话显示屏，见「接入小智」。
 - **通话设置**：来电提示音、喇叭和麦克风音量、麦克风电平、录音、降噪开关。来电提示可以关掉，或在六种短滴里选一种（一声短滴、滴滴两声、高音短促、低音一声、电话铃、三声短滴）。喇叭滑块松开时播放「高音短促」。麦克风电平看的是 USB 声卡送来的声音，还没进降噪。录音最长 3 分钟，录的是通话用的单声道，通话中不能录。降噪只有开关，没有强度。
 
 ```bash
@@ -130,9 +132,50 @@ cd music && ./install.sh     # 安装 mpg123，复制到 /opt/nexcall-music，�
 
 曲目和设置放在 `/var/lib/nexcall-music`。
 
-- device-agent 把通话状态写到 `/run/nexcall/call-state`（`CALL_STATE_FILE`）。有网页用户进房时播放器自动暂停，挂断后不会自动继续。接通前向本机 `MUSIC_URL`（默认 `http://127.0.0.1:8090`）请求所选短滴；提示关掉时直接进房。
+- device-agent 把通话状态写到 `/run/nexcall/call-state`（`CALL_STATE_FILE`）。有网页用户进房时播放器自动暂停，挂断后不会自动继续。接通前向本机 `MUSIC_URL`（默认 `http://127.0.0.1:8090`）请求所选短滴；提示关掉时直接进房。小智开始说话时也会暂停，说完不自动续播。
 - 音乐页和网页管理改的是同一路 PulseAudio 音量。device-agent 在线时大约每秒看一次，有变化就上报给网页。
 - 没有登录保护，只在局域网使用，不要把 8090 端口映射到公网。
+
+### 接入小智（可选）
+
+房间里没有网页用户时，香橙派用同一只回声消除麦克风连接[官方小智云](https://xiaozhi.me)。识别、对话和合成都在云端，派上只负责收发语音。有人进房，或正在播放来电提示时，小智马上停止，麦克风和喇叭只给通话。最后一名网页用户离开后，小智恢复聆听。短按仍然是空闲时提醒网页、通话中切换静音。
+
+默认关闭。`device.env` 里不写 `XIAOZHI_ENABLED`，或写成 `false`，通话行为和没接小智时一样。派上的 `device-agent` 必须是包含这次改动的版本，只改配置、不更新二进制不会生效。
+
+1. 编辑 `/etc/nexcall/device.env`，加上：
+
+   ```bash
+   XIAOZHI_ENABLED=true
+   XIAOZHI_OTA_URL=https://api.tenclass.net/xiaozhi/ota/
+   XIAOZHI_STATE_DIR=/var/lib/nexcall
+   XIAOZHI_STATUS_FILE=/run/nexcall/xiaozhi-status
+   ```
+
+   `XIAOZHI_OTA_URL`、`XIAOZHI_STATE_DIR`、`XIAOZHI_STATUS_FILE` 可以不写，默认就是上面这三项。身份和访问令牌保存在 `/var/lib/nexcall/xiaozhi.json`，权限 0600。不要把这个文件拷到另一台设备，否则两台会被当成同一台。
+
+2. 重启：
+
+   ```bash
+   sudo systemctl restart device-agent
+   ```
+
+3. 第一次要绑定。下面任一处都能看到 6 位验证码：
+
+   ```bash
+   journalctl -u device-agent -f
+   ```
+
+   或打开 `http://<香橙派IP>:8090`，进入「小智AI」。页面上会写「待绑定」，下面是验证码。
+
+4. 用浏览器打开 https://xiaozhi.me ，登录后添加设备，填入这个验证码。绑定成功后，日志和页面会变成「聆听中」，不用再填。「小智控制台」按钮也会打开这个网站。
+
+使用时，确认网页上没有人留在这台派的房间里，并且「语音」是打开的，直接对着麦克风说话。小智没有唤醒词，房间空闲时会一直听。音色在小智控制台的智能体里设置，派上不能改。小智回答时页面显示「说话中」，正在播放的音乐会暂停，说完不会自动接着播。网页用户进入房间后面板变成「已暂停」，通话结束后回到「聆听中」。
+
+「语音」开关会记住，偏好放在 `/var/lib/nexcall-music`。关掉后状态是灰色的「已关闭」。再打开或点「重启」时，先显示灰色「连接中」，连上后指示灯变绿。「重启」只重新连接小智，当前通话不会断开。开关写在 `/run/nexcall/xiaozhi-control`，`device-agent` 大约每 300 毫秒读一次。
+
+对话显示在小智AI卡片下面。你的话在右边，小智说的话在左边；同一次回复的几句放在一起，并带上时间。只保留最近 100 条，写在 `/var/lib/nexcall/xiaozhi-dialogue.json`（权限 0600），重启后还在。工具调用（例如查天气时的 `get_weather`）不会记下来，页面上只有实际说出来的句子。关掉语音、暂停或重启都不清空这些记录。
+
+小智需要派能访问 `api.tenclass.net` 的 HTTPS 和 WebSocket。连不上时 `journalctl -u device-agent` 里会看到重试日志。
 
 ## 三、本地开发
 
@@ -155,7 +198,7 @@ go run ./cmd/call-server serve
 cd web && npm install && npm run dev
 ```
 
-测试：`cd server && go test -race ./...`；设备端的纯 Go 部分 `cd device && go test ./internal/jitter ./internal/playout ./internal/agent ./internal/gpio`，全部测试（含 cgo）在 `device/Dockerfile` 构建时执行。
+测试：`cd server && go test -race ./...`；设备端的纯 Go 部分 `cd device && CGO_ENABLED=0 go test ./internal/jitter ./internal/playout ./internal/agent ./internal/gpio ./internal/xiaozhi`，全部测试（含 cgo）在 `device/Dockerfile` 构建时执行。音乐页的小智状态解析：`cd music && python3 xiaozhi_test.py`。
 
 ## 四、调优参数与实测
 

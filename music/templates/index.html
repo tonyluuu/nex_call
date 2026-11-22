@@ -85,7 +85,30 @@
 
   .panel { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 12px 0; }
   .panel h2 { margin: 0 0 8px; font-size: 16px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+  .panel-head h2 { margin: 0; }
+  .xiaozhi-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .xiaozhi-lamp { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-left: 10px; background: #8a8a8a; box-shadow: 0 0 0 3px rgba(128,128,128,.18); }
+  .xiaozhi-lamp.on { background: #2a9d4a; box-shadow: 0 0 0 3px rgba(42,157,74,.22); }
+  .xiaozhi-screen { margin-top: 12px; }
+  .xiaozhi-screen h2 { margin: 0 0 8px; font-size: 14px; color: var(--muted); font-weight: 600; }
+  .xiaozhi-dialog { height: 320px; margin: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: color-mix(in srgb, CanvasText 10%, Canvas); box-shadow: inset 0 1px 0 rgba(255,255,255,.06), inset 0 10px 28px rgba(0,0,0,.22); }
+  .xiaozhi-dialog .bubble { max-width: 86%; display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 12px; line-height: 1.45; }
+  .xiaozhi-dialog .bubble p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+  .xiaozhi-dialog .bubble.user { align-self: flex-end; background: #2f6fed; color: #fff; border-bottom-right-radius: 4px; }
+  .xiaozhi-dialog .bubble.assistant { align-self: flex-start; background: color-mix(in srgb, CanvasText 8%, Canvas); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+  .xiaozhi-dialog .bubble .time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .xiaozhi-dialog .bubble.user .time { align-self: flex-end; color: rgba(255,255,255,.75); }
+  .xiaozhi-dialog .empty { margin: 0; color: var(--muted); }
+  #xiaozhi-status { margin: 0; font-size: 14px; }
+  .xiaozhi-actions { display: flex; align-items: center; gap: 8px; }
+  .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; font-size: 13px; }
+  .switch input { appearance: none; -webkit-appearance: none; width: 36px; height: 22px; margin: 0; border-radius: 11px; background: var(--soft); border: 1px solid var(--line); position: relative; cursor: pointer; flex: none; }
+  .switch input::after { content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%; top: 2px; left: 2px; background: CanvasText; transition: left .15s; }
+  .switch input:checked { background: var(--accent); border-color: var(--accent); }
+  .switch input:checked::after { left: 16px; background: #fff; }
   .panel + .panel { margin-top: 0; }
+  .xiaozhi-code { margin-top: 8px; font-size: 32px; letter-spacing: .24em; font-variant-numeric: tabular-nums; }
   .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .checks { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 8px 0; }
   .checks label { display: flex; align-items: center; gap: 6px; }
@@ -104,9 +127,10 @@
 <body>
 <header>
   <h1>香橙派音乐</h1>
-  <div class="muted">声音从香橙派的喇叭播放。NexCall 通话开始时会自动暂停。</div>
+  <div class="muted">声音从香橙派的喇叭播放。通话或小智说话时会自动暂停。</div>
   <nav class="tabs">
     <button id="tab-music" class="on" type="button">音乐播放</button>
+    <button id="tab-xiaozhi" type="button">小智AI</button>
     <button id="tab-call" type="button">通话设置</button>
   </nav>
 </header>
@@ -140,6 +164,34 @@
   <div class="error" id="error"></div>
   <ul id="tracks"></ul>
   <div class="muted" id="empty" hidden>还没有音乐，先上传一首。</div>
+</main>
+<main id="view-xiaozhi" hidden>
+  <section class="panel">
+    <div class="panel-head">
+      <div class="xiaozhi-title">
+        <h2>小智AI</h2>
+        <span id="xiaozhi-lamp" class="xiaozhi-lamp" aria-hidden="true"></span>
+        <div id="xiaozhi-status" class="muted">未启用</div>
+      </div>
+      <div class="xiaozhi-actions">
+        <label class="switch"><input type="checkbox" id="xiaozhi-voice" checked aria-label="小智AI语音">语音</label>
+        <button id="xiaozhi-restart" type="button">重启</button>
+        <a class="button" href="https://xiaozhi.me" target="_blank" rel="noopener">小智控制台</a>
+      </div>
+    </div>
+    <div id="xiaozhi-voice-note" class="muted" hidden>打开语音时可实时与小智进行通话</div>
+    <div id="xiaozhi-code" class="xiaozhi-code" hidden></div>
+    <div id="xiaozhi-message" class="muted" hidden></div>
+    <div id="xiaozhi-mic" hidden>
+      <div class="meter" id="xiaozhi-meter-box"><span id="xiaozhi-meter"></span></div>
+      <div class="muted" id="xiaozhi-mic-text">正在检测…</div>
+    </div>
+    <div class="muted" id="xiaozhi-error"></div>
+  </section>
+  <section class="panel xiaozhi-screen">
+    <h2>对话</h2>
+    <div id="xiaozhi-dialog" class="xiaozhi-dialog"><p class="empty">暂无对话</p></div>
+  </section>
 </main>
 <main id="view-call" hidden>
   <section class="panel">
@@ -438,6 +490,137 @@ function renderFooter() {
   syncPlayer()
 }
 
+let xiaozhiBusyUntil = 0
+let connectHold = null
+let connectTimer = 0
+
+function holdConnecting() {
+  const xz = state.xiaozhi || {}
+  connectHold = { at: Date.now(), phase: xz.phase || '', changed: false }
+  renderXiaozhi()
+  if (connectTimer) clearInterval(connectTimer)
+  connectTimer = setInterval(() => {
+    if (!connectHold) {
+      clearInterval(connectTimer)
+      connectTimer = 0
+      return
+    }
+    lastJSON = ''
+    refresh()
+  }, 400)
+}
+
+function stillConnecting(xz) {
+  if (!connectHold) return false
+  const age = Date.now() - connectHold.at
+  if (xz.phase && xz.phase !== connectHold.phase) connectHold.changed = true
+  const live = xz.phase === 'listening' || xz.phase === 'speaking' || xz.phase === 'binding'
+  if (age < 600) return true
+  if (connectHold.changed && live) {
+    connectHold = null
+    return false
+  }
+  if (!connectHold.changed && age > 2500) {
+    connectHold = null
+    return false
+  }
+  if (xz.phase === 'paused' && connectHold.changed && age > 1200) {
+    connectHold = null
+    return false
+  }
+  if (age > 8000) {
+    connectHold = null
+    return false
+  }
+  return true
+}
+
+function renderXiaozhi() {
+  const xz = state.xiaozhi || {}
+  const labels = {
+    starting: '连接中',
+    connecting: '连接中',
+    binding: '待绑定',
+    listening: '聆听中',
+    speaking: '说话中',
+    paused: '已暂停',
+  }
+  renderDialog(xz.lines)
+  const status = $('xiaozhi-status')
+  const code = $('xiaozhi-code')
+  const message = $('xiaozhi-message')
+  const voice = $('xiaozhi-voice')
+  const lamp = $('xiaozhi-lamp')
+  const note = $('xiaozhi-voice-note')
+  if (Date.now() > xiaozhiBusyUntil) voice.checked = xz.voice !== false
+  const voiceOn = Date.now() <= xiaozhiBusyUntil ? voice.checked : xz.voice !== false
+  const connecting = stillConnecting(xz)
+  const showCode = xz.phase === 'binding' && xz.code && !connecting
+  if (showCode) {
+    code.hidden = false
+    code.textContent = xz.code
+    message.hidden = !xz.message
+    message.textContent = xz.message || ''
+  } else {
+    code.hidden = true
+    message.hidden = true
+  }
+  if (connecting) {
+    status.textContent = '连接中'
+    lamp.classList.remove('on')
+    note.hidden = true
+    $('xiaozhi-mic').hidden = true
+    return
+  }
+  if (!xz.phase) {
+    status.textContent = '未启用'
+    lamp.classList.remove('on')
+    note.hidden = true
+    $('xiaozhi-mic').hidden = true
+    return
+  }
+  if (!voiceOn && xz.phase !== 'binding') {
+    status.textContent = '已关闭'
+    lamp.classList.remove('on')
+    note.hidden = false
+    $('xiaozhi-mic').hidden = true
+    return
+  }
+  status.textContent = labels[xz.phase] || xz.phase
+  lamp.classList.toggle('on', voiceOn && (xz.phase === 'listening' || xz.phase === 'speaking'))
+  note.hidden = voiceOn
+  $('xiaozhi-mic').hidden = !(voiceOn && xz.phase === 'listening')
+}
+
+async function runXiaozhi(body) {
+  $('xiaozhi-error').textContent = ''
+  xiaozhiBusyUntil = Date.now() + 1500
+  try {
+    await api('/api/xiaozhi', body)
+  } catch (e) {
+    $('xiaozhi-error').textContent = e.message
+  }
+  lastJSON = ''
+  await refresh()
+}
+
+$('xiaozhi-voice').onchange = () => {
+  const on = $('xiaozhi-voice').checked
+  xiaozhiBusyUntil = Date.now() + 4000
+  if (on) holdConnecting()
+  else {
+    connectHold = null
+    renderXiaozhi()
+  }
+  runXiaozhi({ voice: on })
+}
+$('xiaozhi-restart').onclick = () => {
+  const button = $('xiaozhi-restart')
+  button.disabled = true
+  holdConnecting()
+  runXiaozhi({ restart: true }).finally(() => { button.disabled = false })
+}
+
 function render() {
   if (selected && !findTrack(selected)) selected = ''
   renderDetail()
@@ -446,6 +629,7 @@ function render() {
   renderFooter()
   renderAudio()
   renderAnnounce()
+  renderXiaozhi()
 }
 
 async function refresh() {
@@ -581,6 +765,75 @@ function saveAnnounce() {
 }
 
 let onCallPage = false
+let page = 'music'
+
+function formatLineTime(ms) {
+  const d = new Date(Number(ms))
+  if (!ms || Number.isNaN(d.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  const clock = p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+  const now = new Date()
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  return sameDay ? clock : p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + clock
+}
+
+function isToolLine(text) {
+  const value = String(text || '').trim()
+  if (!value) return false
+  if (value.startsWith('%')) return true
+  const open = value.indexOf('(')
+  if (open <= 0 || !value.endsWith(')') || value.indexOf('{') < 0) return false
+  const name = value.slice(0, open).trim()
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+}
+
+function spokenTurns(lines) {
+  const turns = []
+  for (const line of (Array.isArray(lines) ? lines : []).slice(-100)) {
+    const text = String(line.text || '').trim()
+    if (!text || isToolLine(text)) continue
+    const role = line.role === 'user' ? 'user' : 'assistant'
+    const last = turns[turns.length - 1]
+    if (role === 'assistant' && last && last.role === 'assistant') {
+      last.texts.push(text)
+      continue
+    }
+    turns.push({ role, time: line.time, texts: [text] })
+  }
+  return turns
+}
+
+function renderDialog(lines) {
+  const box = $('xiaozhi-dialog')
+  const turns = spokenTurns(lines)
+  const key = JSON.stringify(turns)
+  if (box.dataset.key === key) return
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 32
+  box.dataset.key = key
+  box.replaceChildren()
+  if (!turns.length) {
+    const empty = document.createElement('p')
+    empty.className = 'empty'
+    empty.textContent = '暂无对话'
+    box.appendChild(empty)
+    return
+  }
+  for (const turn of turns) {
+    const bubble = document.createElement('div')
+    bubble.className = 'bubble ' + turn.role
+    for (const text of turn.texts) {
+      const row = document.createElement('p')
+      row.textContent = text
+      bubble.appendChild(row)
+    }
+    const time = document.createElement('span')
+    time.className = 'time'
+    time.textContent = formatLineTime(turn.time)
+    bubble.appendChild(time)
+    box.appendChild(bubble)
+  }
+  if (nearBottom) box.scrollTop = box.scrollHeight
+}
 
 function syncPlayer() {
   const hide = onCallPage && state.status === 'stopped'
@@ -588,12 +841,17 @@ function syncPlayer() {
   document.body.classList.toggle('no-player', hide)
 }
 
-function showPage(call) {
-  onCallPage = call
-  $('view-music').hidden = call
-  $('view-call').hidden = !call
-  $('tab-music').classList.toggle('on', !call)
-  $('tab-call').classList.toggle('on', call)
+function showPage(name) {
+  if (name !== 'xiaozhi' && name !== 'call') name = 'music'
+  page = name
+  try { sessionStorage.setItem('nexcall-music-tab', name) } catch (e) {}
+  onCallPage = name !== 'music'
+  $('view-music').hidden = name !== 'music'
+  $('view-xiaozhi').hidden = name !== 'xiaozhi'
+  $('view-call').hidden = name !== 'call'
+  $('tab-music').classList.toggle('on', name === 'music')
+  $('tab-xiaozhi').classList.toggle('on', name === 'xiaozhi')
+  $('tab-call').classList.toggle('on', name === 'call')
   syncPlayer()
 }
 
@@ -681,8 +939,9 @@ function renderAudio() {
 for (const input of document.querySelectorAll('#aec-checks input')) {
   input.onchange = () => { aecDirtyUntil = Date.now() + 20000 }
 }
-$('tab-music').onclick = () => showPage(false)
-$('tab-call').onclick = () => showPage(true)
+$('tab-music').onclick = () => showPage('music')
+$('tab-xiaozhi').onclick = () => showPage('xiaozhi')
+$('tab-call').onclick = () => showPage('call')
 $('announce-enabled').onchange = saveAnnounce
 $('announce-sound').onchange = saveAnnounce
 $('announce-preview').onclick = () => {
@@ -731,10 +990,14 @@ async function refreshMic() {
   try {
     const res = await fetch('/api/mic')
     const data = await res.json()
+    const level = Math.max(0, Math.min(100, data.level || 0)) + '%'
     const box = $('mic-meter-box')
-    $('mic-meter').style.width = Math.max(0, Math.min(100, data.level || 0)) + '%'
+    $('mic-meter').style.width = level
     box.classList.toggle('hot', !!data.heard)
     $('mic-text').textContent = data.error || (data.heard ? ('声卡有声音 · 峰值 ' + data.peak) : '声卡没有送来声音')
+    $('xiaozhi-meter').style.width = level
+    $('xiaozhi-meter-box').classList.toggle('hot', !!data.heard)
+    $('xiaozhi-mic-text').textContent = data.error || (data.heard ? ('麦克风有声音 · 峰值 ' + data.peak) : '麦克风没有送来声音')
   } catch (e) {
     $('mic-text').textContent = '检测中断'
   }
@@ -796,8 +1059,23 @@ window.addEventListener('drop', (e) => {
   upload(e.dataTransfer.files)
 })
 
+try {
+  const saved = sessionStorage.getItem('nexcall-music-tab')
+  if (saved === 'xiaozhi' || saved === 'call') showPage(saved)
+} catch (e) {}
+
+async function refreshXiaozhi() {
+  try {
+    const res = await fetch('/api/xiaozhi')
+    if (!res.ok) return
+    state.xiaozhi = await res.json()
+    renderXiaozhi()
+  } catch (e) {}
+}
+
 refresh()
 setInterval(refresh, 2000)
+setInterval(() => { if (page === 'xiaozhi') refreshXiaozhi() }, 400)
 </script>
 </body>
 </html>

@@ -28,6 +28,15 @@ type Options struct {
 	// TestTone 用 440Hz 正弦波代替麦克风，便于在没有麦克风时验证链路
 	TestTone      bool
 	StatsInterval time.Duration
+	// Assistant 在房间空闲时收麦克风、往喇叭放小智的声音。通话进行中由它自己拒绝。
+	Assistant Assistant
+}
+
+// Assistant 是小智语音通路。三个方法都在音频线程里调用，不能阻塞。
+type Assistant interface {
+	AcceptCapture() bool
+	PushCapture(pcm []int16)
+	PullPlayback(out []int16)
 }
 
 type Session struct {
@@ -183,6 +192,9 @@ func (s *Session) Close() {
 func (s *Session) onCaptureFrame(pcm []int16) {
 	frame := make([]int16, len(pcm))
 	copy(frame, pcm)
+	if a := s.opts.Assistant; a != nil && a.AcceptCapture() {
+		a.PushCapture(frame)
+	}
 	select {
 	case s.frames <- frame:
 	default:
@@ -283,6 +295,11 @@ func (s *Session) pull(out []int16) {
 	}
 	s.mu.Unlock()
 	if len(players) == 0 {
+		// 没人在房间时才放小智。SetHeld 时不取缓冲，避免提示音结束后把积压的话一次放出来。
+		if !s.held.Load() && s.opts.Assistant != nil {
+			s.opts.Assistant.PullPlayback(out)
+			return
+		}
 		clear(out)
 		return
 	}

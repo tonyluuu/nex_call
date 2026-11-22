@@ -408,6 +408,93 @@ func TestAnnounceBeforeUnmute(t *testing.T) {
 	}
 }
 
+type fakeAssistant struct {
+	mu       sync.Mutex
+	paused   bool
+	pauses   int
+	resumes  int
+	restarts int
+}
+
+func (f *fakeAssistant) Pause() {
+	f.mu.Lock()
+	f.paused = true
+	f.pauses++
+	f.mu.Unlock()
+}
+
+func (f *fakeAssistant) Resume() {
+	f.mu.Lock()
+	f.paused = false
+	f.resumes++
+	f.mu.Unlock()
+}
+
+func (f *fakeAssistant) Restart() {
+	f.mu.Lock()
+	f.restarts++
+	f.mu.Unlock()
+}
+
+func (f *fakeAssistant) restartCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.restarts
+}
+
+func (f *fakeAssistant) isPaused() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.paused
+}
+
+func waitAssistant(t *testing.T, f *fakeAssistant, paused bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.isPaused() == paused {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("assistant paused=%v, want %v", f.isPaused(), paused)
+}
+
+func TestXiaozhiFollowsRoom(t *testing.T) {
+	voice := &fakeAssistant{paused: true}
+	h := start(t, Config{DeviceID: "pi1", Assistant: voice})
+	h.joinRoom()
+	waitAssistant(t, voice, false)
+
+	h.media.occ <- 1
+	h.wait(Active)
+	waitAssistant(t, voice, true)
+
+	h.media.occ <- 0
+	h.wait(Idle)
+	waitAssistant(t, voice, false)
+}
+
+func TestXiaozhiPausesDuringAnnounce(t *testing.T) {
+	voice := &fakeAssistant{paused: true}
+	gate := &gateAnnouncer{started: make(chan string, 1), release: make(chan struct{})}
+	h := start(t, Config{DeviceID: "pi1", Announce: gate, Assistant: voice})
+	h.joinRoom()
+	waitAssistant(t, voice, false)
+
+	h.msgs <- signal.Message{Type: "incoming", From: "alice"}
+	h.media.occ <- 1
+	select {
+	case <-gate.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("announce did not start")
+	}
+	waitAssistant(t, voice, true)
+	close(gate.release)
+	h.wait(Active)
+	waitAssistant(t, voice, true)
+}
+
 func TestAnnounceSkippedWhenCallerLeaves(t *testing.T) {
 	gate := &gateAnnouncer{started: make(chan string, 1), release: make(chan struct{})}
 	h := start(t, Config{DeviceID: "pi1", Announce: gate})
