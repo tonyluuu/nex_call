@@ -12,10 +12,12 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 
 from flask import Flask, Response, jsonify, render_template, request, send_file
 
-from announce import AnnounceError, SOUNDS, clean_sound, speak
+from announce import NONE, AnnounceError, SOUNDS, announce_choice, boot_choice, clean_sound, speak
+from boot import already_chimed, mark_chimed, read_boot_id
 from levels import (
     AEC_KEYS,
     Pactl,
@@ -27,8 +29,9 @@ from levels import (
     rewrite_echo_line,
     supported_aec_keys,
 )
+from remote import RemoteError, clean_title, clean_url, download, speech_actions
 from record import AEC_SINK, AEC_SOURCE, RAW_SOURCE, MicMeter, RecordError, Recorder, source_names
-from xiaozhi_status import next_xiaozhi_control, read_xiaozhi_status, write_xiaozhi_control
+from xiaozhi_status import next_xiaozhi_control, read_device_status, read_xiaozhi_status, write_xiaozhi_control
 
 try:
     from mutagen.mp3 import MP3
@@ -42,6 +45,7 @@ MUSIC_PORT = int(os.environ.get("MUSIC_PORT", "8090"))
 CALL_STATE_FILE = os.environ.get("CALL_STATE_FILE", "/run/nexcall/call-state")
 XIAOZHI_STATUS_FILE = os.environ.get("XIAOZHI_STATUS_FILE", "/run/nexcall/xiaozhi-status")
 XIAOZHI_CONTROL_FILE = os.environ.get("XIAOZHI_CONTROL_FILE", "/run/nexcall/xiaozhi-control")
+DEVICE_STATUS_FILE = os.environ.get("DEVICE_STATUS_FILE", "/run/nexcall/device-status")
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "50"))
 SETTINGS_FILE = os.path.join(MUSIC_DIR, ".settings.json")
 MODES = ("sequential", "shuffle", "repeat_one")
@@ -91,6 +95,9 @@ class Player:
         self.position_at = time.time()
         self.awaiting_start = False
         self.started_at = 0.0
+        # library：曲库里的歌；xiaozhi：小智点的网络歌曲，track 是它的标题
+        self.source = "library"
+        self.xiaozhi_hold = False  # 小智点的歌被小智说话打断，说完要接着放
         threading.Thread(target=self._poll_position, daemon=True).start()
 
     def _ensure(self):
@@ -162,6 +169,9 @@ class Player:
                     # 损坏或空文件一开始就结束，继续自动切歌会在单曲循环下空转
                     log.warning("%s ended right after start, auto-advance stopped", self.track)
                     natural_end = False
+                if natural_end and self.source == "xiaozhi":
+                    log.info("xiaozhi track finished: %s", self.track)
+                    natural_end = False
                 if natural_end:
                     if self.mode == "repeat_one":
                         nxt = self.track if self.track in list_tracks() else ""
@@ -180,23 +190,64 @@ class Player:
                 if self.status == "playing" and self.proc is not None and self.proc.poll() is None:
                     self._send("SAMPLE")
 
-    def _load(self, name, remember=True):
+    def _load(self, name, remember=True, path=None):
         self._ensure()
-        if remember and self.track and self.track != name:
+        if remember and self.source == "library" and self.track and self.track != name:
             self.history = (self.history + [self.track])[-HISTORY_LIMIT:]
         self.track = name
-        info = track_info(name)
-        self.duration = info["duration"] if info else 0.0
+        self.xiaozhi_hold = False
+        if path is None:
+            self.source = "library"
+            info = track_info(name)
+            self.duration = info["duration"] if info else 0.0
+            path = os.path.join(MUSIC_DIR, name)
+        else:
+            self.source = "xiaozhi"
+            self.duration = mp3_duration(path)
         self.position = 0.0
         self.position_at = time.time()
         self.awaiting_start = True
-        self._send("LOAD " + os.path.join(MUSIC_DIR, name))
+        self._send("LOAD " + path)
         self.status = "playing"
+
+    def play_remote(self, path, title):
+        """播放小智下载好的歌曲。它不进曲库，播完就停。"""
+        with self.lock:
+            self.call_paused = False
+            self._load(title, remember=False, path=path)
+            log.info("xiaozhi track playing: %s", title)
+
+    def pause_for_xiaozhi(self):
+        """小智开口时先停。小智点的歌记下来，说完接着放；曲库里的歌和来电时一样不续播。"""
+        with self.lock:
+            if self.status != "playing":
+                return
+            held = self.source == "xiaozhi"
+            self._send("PAUSE")
+            self._freeze_position()
+            self.status = "paused"
+            self.call_paused = not held
+            self.xiaozhi_hold = held
+            log.info("xiaozhi speaking, music paused")
+
+    def resume_after_xiaozhi(self):
+        with self.lock:
+            if not self.xiaozhi_hold:
+                return
+            self.xiaozhi_hold = False
+            if self.status != "paused" or self.source != "xiaozhi":
+                return
+            self._ensure()
+            self._send("PAUSE")
+            self.status = "playing"
+            self.position_at = time.time()
+            log.info("xiaozhi finished speaking, music resumed")
 
     def play(self, name):
         with self.lock:
             self.call_paused = False
-            if name == self.track and self.status == "paused":
+            self.xiaozhi_hold = False
+            if name == self.track and self.source == "library" and self.status == "paused":
                 self._ensure()
                 self._send("PAUSE")
                 self.status = "playing"
@@ -208,6 +259,9 @@ class Player:
         """上一曲 / 下一曲。随机模式下一曲随机选、上一曲沿历史返回；其他模式按列表循环。"""
         with self.lock:
             self.call_paused = False
+            if self.source == "xiaozhi":
+                # 小智的歌不在曲库里，上一曲 / 下一曲从曲库开头或末尾接上
+                self.track = ""
             if self.mode == "shuffle" and step > 0:
                 nxt = random_track(self.track)
             elif self.mode == "shuffle":
@@ -242,7 +296,7 @@ class Player:
     def forget(self, name):
         """删除曲目前调用：正在播放或暂停在这首时先停掉。"""
         with self.lock:
-            if name != self.track:
+            if name != self.track or self.source != "library":
                 return
             if self.proc is not None and self.proc.poll() is None:
                 self._send("STOP")
@@ -253,6 +307,7 @@ class Player:
     def toggle(self):
         with self.lock:
             self.call_paused = False
+            self.xiaozhi_hold = False
             if self.status in ("playing", "paused"):
                 self._ensure()
                 self._send("PAUSE")
@@ -275,6 +330,7 @@ class Player:
     def stop(self):
         with self.lock:
             self.call_paused = False
+            self.xiaozhi_hold = False
             if self.proc is not None and self.proc.poll() is None:
                 self._send("STOP")
             self.status = "stopped"
@@ -282,6 +338,7 @@ class Player:
 
     def pause_for_call(self):
         with self.lock:
+            self.xiaozhi_hold = False
             if self.status == "playing":
                 self._send("PAUSE")
                 self._freeze_position()
@@ -298,6 +355,7 @@ class Player:
             self._freeze_position()
             self.status = "paused"
             self.call_paused = False
+            self.xiaozhi_hold = False
 
     def set_volume(self, volume):
         with self.lock:
@@ -310,8 +368,10 @@ class Player:
         with self.lock:
             return {
                 "track": self.track,
+                "source": self.source,
                 "status": self.status,
                 "callPaused": self.call_paused,
+                "xiaozhiPaused": self.xiaozhi_hold,
                 "volume": self.volume,
                 "mode": self.mode,
                 "position": round(self._current_position(), 2) if self.status != "stopped" else 0,
@@ -367,9 +427,13 @@ def watch_calls():
             player.pause_for_call()
             recorder.stop()
         speaking = read_xiaozhi_status(XIAOZHI_STATUS_FILE).get("phase") == "speaking"
-        # 和小智叠在一起时先停。说完不自动继续，和来电时一样。
-        if speaking and not last_speaking:
-            player.pause_for_call()
+        for action in speech_actions(last_speaking, speaking, state == "active", xiaozhi_fetch.has_ready()):
+            if action == "pause":
+                player.pause_for_xiaozhi()
+            elif action == "resume":
+                player.resume_after_xiaozhi()
+            elif action == "play":
+                xiaozhi_fetch.play_ready(player)
         last = state
         last_speaking = speaking
 
@@ -492,6 +556,85 @@ def read_cover(name):
     return pic.data, mime
 
 
+def mp3_duration(path):
+    if MP3 is None:
+        return 0.0
+    try:
+        return round(MP3(path).info.length or 0, 1)
+    except Exception:
+        return 0.0
+
+
+class XiaozhiFetch:
+    """小智点的歌在后台下载。新请求或停止会让旧的下载作废。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.gen = 0
+        self.ready = None  # 下载完成、等小智说完再放的 (路径, 标题, 代号)
+        self.pending = ""
+        self.error = ""
+
+    def start(self, url, title):
+        with self.lock:
+            self.gen += 1
+            gen = self.gen
+            self.ready = None
+            self.pending = title
+            self.error = ""
+        threading.Thread(target=self._run, args=(url, title, gen), daemon=True).start()
+
+    def cancel(self):
+        with self.lock:
+            self.gen += 1
+            self.ready = None
+            self.pending = ""
+
+    def _current(self, gen):
+        with self.lock:
+            return gen == self.gen
+
+    def _run(self, url, title, gen):
+        folder = os.path.join(MUSIC_DIR, "xiaozhi")
+        # 正在播放的那首可能还在用 now.mp3，按代号轮换两个文件名
+        path = os.path.join(folder, "now-%d.mp3" % (gen % 2))
+        try:
+            os.makedirs(folder, exist_ok=True)
+            size = download(url, path, cancelled=lambda: not self._current(gen))
+        except RemoteError as exc:
+            with self.lock:
+                if gen == self.gen:
+                    self.pending = ""
+                    self.error = str(exc)
+            log.warning("xiaozhi download %s: %s", title, exc)
+            return
+        with self.lock:
+            if gen != self.gen:
+                return
+            self.ready = (path, title, gen)
+        log.info("xiaozhi download done: %s (%d bytes)", title, size)
+
+    def has_ready(self):
+        with self.lock:
+            return self.ready is not None
+
+    def play_ready(self, player):
+        """播放下载好的歌，持锁进行，期间到达的停止会排在它后面。"""
+        with self.lock:
+            item, self.ready = self.ready, None
+            if item is None:
+                return
+            self.pending = ""
+            player.play_remote(item[0], item[1])
+
+    def snapshot(self):
+        with self.lock:
+            return {"pending": self.pending, "error": self.error}
+
+
+xiaozhi_fetch = XiaozhiFetch()
+
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
 
@@ -507,6 +650,8 @@ def state():
     data["tracks"] = [i for i in map(track_info, list_tracks()) if i]
     data["call"] = read_call_state()
     data["xiaozhi"] = xiaozhi_state()
+    data["xiaozhiFetch"] = xiaozhi_fetch.snapshot()
+    data["services"] = read_device_status(DEVICE_STATUS_FILE, time.time())
     data["storage"] = storage_usage(data["tracks"])
     data["recording"] = recorder.status()
     data["recordings"] = recorder.items()
@@ -523,6 +668,7 @@ def state():
         data["levels"] = None
         data["levelsError"] = str(exc)
     data["announce"] = announce_config()
+    data["bootSound"] = boot_config()
     return jsonify(data)
 
 
@@ -582,22 +728,70 @@ def update_xiaozhi(body):
 
 
 def announce_config():
-    data = load_settings()
-    enabled = data.get("announceEnabled", True)
-    if not isinstance(enabled, bool):
-        enabled = True
+    sound = announce_choice(load_settings())
     return {
-        "enabled": enabled,
-        "sound": clean_sound(data.get("announceSound")),
+        "enabled": sound != NONE,
+        "sound": sound,
         "sounds": [{"id": sound_id, "label": label} for sound_id, label in SOUNDS],
     }
 
 
-def save_announce(enabled, sound):
-    if not isinstance(enabled, bool):
+def save_announce(body):
+    """新页面只发 sound；旧页面还会带 enabled，false 时等同无提示音。"""
+    if "enabled" in body and not isinstance(body.get("enabled"), bool):
         raise AnnounceError("enabled 需要是布尔值")
-    save_settings({"announceEnabled": enabled, "announceSound": clean_sound(sound)})
+    sound = body.get("sound")
+    if sound != NONE and sound not in dict(SOUNDS):
+        raise AnnounceError("没有这种提示音")
+    if body.get("enabled") is False:
+        sound = NONE
+    save_settings({"announceEnabled": sound != NONE, "announceSound": sound})
     return announce_config()
+
+
+def boot_config():
+    return {"sound": boot_choice(load_settings())}
+
+
+BOOT_CHIME_FILE = os.path.join(MUSIC_DIR, ".boot-chime")
+
+
+def boot_chime():
+    """开机后音乐服务能应答自己的网页了，再放一次开机提示音。"""
+    boot_id = read_boot_id()
+    if already_chimed(BOOT_CHIME_FILE, boot_id):
+        return
+    url = "http://127.0.0.1:%d/" % MUSIC_PORT
+    deadline = time.time() + 30
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=3) as resp:
+                if resp.status == 200:
+                    break
+        except OSError:
+            pass
+        if time.time() > deadline:
+            log.warning("boot chime: music page not ready, skipped")
+            return
+        time.sleep(1)
+    sound = boot_config()["sound"]
+    if sound != NONE:
+        deadline = time.time() + 60
+        while True:
+            try:
+                speak(sound, None, speaker_sink())
+                break
+            except AnnounceError as exc:
+                if time.time() > deadline:
+                    log.warning("boot chime gave up: %s", exc)
+                    return
+                log.info("boot chime retry: %s", exc)
+                time.sleep(5)
+        log.info("boot chime played: %s", sound)
+    try:
+        mark_chimed(BOOT_CHIME_FILE, boot_id)
+    except OSError as exc:
+        log.warning("boot chime mark: %s", exc)
 
 
 def storage_usage(tracks):
@@ -870,20 +1064,46 @@ def xiaozhi_update():
     return jsonify(saved)
 
 
+@app.post("/api/xiaozhi/play_url")
+def xiaozhi_play_url():
+    """device-agent 收到小智的工具调用后转到这里。下载在后台进行，先回 202。"""
+    body = request.get_json(silent=True) or {}
+    try:
+        url = clean_url(body.get("url"))
+    except RemoteError as exc:
+        return jsonify(error=str(exc)), 400
+    title = clean_title(body.get("title"))
+    xiaozhi_fetch.start(url, title)
+    log.info("xiaozhi requested %s", title)
+    return jsonify(title=title, status="downloading"), 202
+
+
 @app.post("/api/announce/settings")
 def announce_settings():
     body = request.get_json(silent=True) or {}
     try:
-        saved = save_announce(body.get("enabled"), body.get("sound"))
+        saved = save_announce(body)
     except AnnounceError as exc:
         return jsonify(error=str(exc)), 400
     return jsonify(saved)
 
 
+@app.post("/api/boot-sound")
+def boot_sound_settings():
+    sound = (request.get_json(silent=True) or {}).get("sound")
+    if sound != NONE and sound not in dict(SOUNDS):
+        return jsonify(error="没有这种提示音"), 400
+    save_settings({"bootSound": sound})
+    return jsonify(boot_config())
+
+
 @app.post("/api/announce/preview")
 def announce_preview():
     body = request.get_json(silent=True) or {}
-    sound = clean_sound(body.get("sound") or announce_config()["sound"])
+    sound = body.get("sound") or announce_config()["sound"]
+    if sound == NONE:
+        return jsonify(error="无提示音，没有可试听的声音"), 400
+    sound = clean_sound(sound)
     try:
         speak(sound, player.pause_for_call, speaker_sink())
     except AnnounceError as exc:
@@ -939,6 +1159,7 @@ def play():
     name = (request.get_json(silent=True) or {}).get("name", "")
     if name not in list_tracks():
         return jsonify(error="找不到曲目"), 404
+    xiaozhi_fetch.cancel()
     player.play(name)
     return jsonify(player.snapshot())
 
@@ -960,12 +1181,14 @@ def mode():
 
 @app.post("/api/next")
 def next_track():
+    xiaozhi_fetch.cancel()
     player.skip(1)
     return jsonify(player.snapshot())
 
 
 @app.post("/api/prev")
 def prev_track():
+    xiaozhi_fetch.cancel()
     player.skip(-1)
     return jsonify(player.snapshot())
 
@@ -1000,6 +1223,7 @@ def delete():
 
 @app.post("/api/stop")
 def stop():
+    xiaozhi_fetch.cancel()
     player.stop()
     return jsonify(player.snapshot())
 
@@ -1121,6 +1345,7 @@ def main():
     os.makedirs(REC_DIR, exist_ok=True)
     threading.Thread(target=ensure_xiaozhi_control, daemon=True).start()
     threading.Thread(target=watch_calls, daemon=True).start()
+    threading.Thread(target=boot_chime, daemon=True).start()
     log.info("music player on :%d, dir %s", MUSIC_PORT, MUSIC_DIR)
     app.run(host="0.0.0.0", port=MUSIC_PORT, threaded=True)
 

@@ -17,6 +17,7 @@ SOUNDS = (
     ("triple", "三声短滴"),
 )
 DEFAULT_SOUND = "single"
+NONE = "none"  # 设置里表示不出声，不会传给 speak
 SOUNDS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sounds")
 _SOUND_IDS = dict(SOUNDS)
 MAX_TEXT = 80
@@ -61,6 +62,27 @@ def clean_sound(sound):
     if sound in _SOUND_IDS:
         return sound
     return DEFAULT_SOUND
+
+
+def clean_choice(sound, default):
+    """设置项用：某种滴声或 none，其他值回落到 default。"""
+    if sound == NONE or sound in _SOUND_IDS:
+        return sound
+    return default
+
+
+DEFAULT_BOOT_SOUND = "double"
+
+
+def announce_choice(settings):
+    """来电提示音。旧版本用 announceEnabled: false 表示关闭，读出来当作 none。"""
+    if settings.get("announceEnabled") is False:
+        return NONE
+    return clean_choice(settings.get("announceSound"), DEFAULT_SOUND)
+
+
+def boot_choice(settings):
+    return clean_choice(settings.get("bootSound"), DEFAULT_BOOT_SOUND)
 
 
 def speak(sound, before=None, device=""):

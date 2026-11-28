@@ -3,7 +3,9 @@ import os
 import tempfile
 import unittest
 
-from xiaozhi_status import dialogue_lines, next_xiaozhi_control, read_xiaozhi_status, write_xiaozhi_control
+from xiaozhi_status import (
+    dialogue_lines, next_xiaozhi_control, read_device_status, read_xiaozhi_status, write_xiaozhi_control,
+)
 
 
 class XiaozhiStatusTest(unittest.TestCase):
@@ -19,7 +21,36 @@ class XiaozhiStatusTest(unittest.TestCase):
                 "phase": "binding",
                 "code": "654321",
                 "message": "xiaozhi.me",
+                "connected": False,
             })
+
+    def test_connected(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "xiaozhi-status")
+            for raw, want in ((True, True), ("yes", False), (1, False)):
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"phase": "listening", "connected": raw}, f)
+                self.assertIs(read_xiaozhi_status(path)["connected"], want)
+
+    def test_device_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "device-status")
+            self.assertEqual(read_device_status(path, 1000), {})
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"signal": True, "room": "joined", "mcp": "connected", "updated": 1000000}, f)
+            self.assertEqual(read_device_status(path, 1010), {
+                "signal": True, "room": "joined", "mcp": "connected", "stale": False,
+            })
+            self.assertTrue(read_device_status(path, 1031)["stale"])
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"signal": "yes", "room": "lobby", "mcp": 3, "updated": 1000000}, f)
+            self.assertEqual(read_device_status(path, 1000), {
+                "signal": False, "room": "none", "mcp": "off", "stale": False,
+            })
+            for body in ("not-json", "[]", json.dumps({"signal": True})):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(body)
+                self.assertEqual(read_device_status(path, 1000), {}, body)
 
     def test_control_keeps_voice_and_bumps_restart(self):
         voice, restart = next_xiaozhi_control(True, 2, {"restart": True})

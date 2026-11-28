@@ -59,6 +59,7 @@ type Client struct {
 	phase         string
 	code          string
 	message       string
+	connected     bool
 	lines         []Line
 	logged        string
 	creds         endpoint
@@ -370,6 +371,8 @@ func (c *Client) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.setConnected(true)
+	defer c.setConnected(false)
 
 	link := &link{
 		conn:      conn,
@@ -697,10 +700,26 @@ func (c *Client) addLine(role, text string) {
 
 func (c *Client) currentStatus() Status {
 	return Status{
-		Phase:   c.phase,
-		Code:    c.code,
-		Message: c.message,
-		Lines:   append([]Line(nil), c.lines...),
+		Phase:     c.phase,
+		Connected: c.connected,
+		Code:      c.code,
+		Message:   c.message,
+		Lines:     append([]Line(nil), c.lines...),
+	}
+}
+
+func (c *Client) setConnected(v bool) {
+	c.mu.Lock()
+	if c.connected == v {
+		c.mu.Unlock()
+		return
+	}
+	c.connected = v
+	st := c.currentStatus()
+	path := c.cfg.StatusFile
+	c.mu.Unlock()
+	if err := writeStatus(path, st); err != nil {
+		slog.Warn("xiaozhi status", "err", err)
 	}
 }
 

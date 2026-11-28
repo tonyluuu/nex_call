@@ -100,8 +100,16 @@ func startWith(t *testing.T, cfg Config, mix Mixer) *harness {
 	a.OnState = func(s State) { h.states <- s }
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
-	t.Cleanup(cancel)
-	go a.Run(ctx, h.msgs, h.presses)
+	done := make(chan struct{})
+	// 等 Run 和它的轮询协程退出，下一个测试改包级变量时才不会冲突
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		a.Run(ctx, h.msgs, h.presses)
+	}()
 	h.msgs <- signal.Message{Type: signal.EventConnected}
 	h.wait(Idle)
 	return h

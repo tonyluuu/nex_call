@@ -90,6 +90,18 @@
   .xiaozhi-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .xiaozhi-lamp { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-left: 10px; background: #8a8a8a; box-shadow: 0 0 0 3px rgba(128,128,128,.18); }
   .xiaozhi-lamp.on { background: #2a9d4a; box-shadow: 0 0 0 3px rgba(42,157,74,.22); }
+  .services { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: 12px; }
+  .svc { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; line-height: 1.4; }
+  .svc .name { color: var(--muted); }
+  .svc .val { font-weight: 600; color: var(--muted); }
+  .svc i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #8a8a8a; box-shadow: 0 0 0 3px rgba(128,128,128,.18); }
+  .svc.ok i { background: #2a9d4a; box-shadow: 0 0 0 3px rgba(42,157,74,.22); }
+  .svc.ok .val { color: #2a9d4a; }
+  .svc.wait i { background: #e0a100; box-shadow: 0 0 0 3px rgba(224,161,0,.22); }
+  .svc.wait .val { color: #c08a00; }
+  .svc.bad i { background: var(--danger); box-shadow: 0 0 0 3px rgba(221,51,51,.2); }
+  .svc.bad .val { color: var(--danger); }
+  .services .stale { flex-basis: 100%; color: var(--danger); font-size: 12.5px; }
   .xiaozhi-screen { margin-top: 12px; }
   .xiaozhi-screen h2 { margin: 0 0 8px; font-size: 14px; color: var(--muted); font-weight: 600; }
   .xiaozhi-dialog { height: 320px; margin: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: color-mix(in srgb, CanvasText 10%, Canvas); box-shadow: inset 0 1px 0 rgba(255,255,255,.06), inset 0 10px 28px rgba(0,0,0,.22); }
@@ -128,6 +140,7 @@
 <header>
   <h1>香橙派音乐</h1>
   <div class="muted">声音从香橙派的喇叭播放。通话或小智说话时会自动暂停。</div>
+  <div class="services" id="services" aria-live="polite"></div>
   <nav class="tabs">
     <button id="tab-music" class="on" type="button">音乐播放</button>
     <button id="tab-xiaozhi" type="button">小智AI</button>
@@ -196,12 +209,10 @@
 <main id="view-call" hidden>
   <section class="panel">
     <h2>通话提示音</h2>
-    <div class="muted">有人打进来时，先播放所选的滴声再接通。</div>
-    <div class="checks">
-      <label><input type="checkbox" id="announce-enabled" checked> 启用来电提示</label>
-    </div>
+    <div class="muted">有人打进来时，先播放所选的提示音再接通；选「无提示音」则直接接通。</div>
     <label class="announce-text">提示音
       <select id="announce-sound">
+        <option value="none">无提示音</option>
         <option value="single">一声短滴</option>
         <option value="double">滴滴两声</option>
         <option value="high">高音短促</option>
@@ -214,6 +225,25 @@
       <button id="announce-preview" type="button">试听</button>
     </div>
     <div class="muted" id="announce-error"></div>
+  </section>
+  <section class="panel">
+    <h2>开机提示音</h2>
+    <div class="muted">香橙派开机、音乐服务启动成功后播放一次。</div>
+    <label class="announce-text">提示音
+      <select id="boot-sound">
+        <option value="none">无提示音</option>
+        <option value="single">一声短滴</option>
+        <option value="double" selected>滴滴两声</option>
+        <option value="high">高音短促</option>
+        <option value="low">低音一声</option>
+        <option value="phone">电话铃</option>
+        <option value="triple">三声短滴</option>
+      </select>
+    </label>
+    <div class="tools">
+      <button id="boot-preview" type="button">试听</button>
+    </div>
+    <div class="muted" id="boot-error"></div>
   </section>
 
   <section class="panel">
@@ -466,10 +496,14 @@ function renderSeek() {
 
 function renderFooter() {
   const active = state.status !== 'stopped'
-  const info = active ? findTrack(state.track) : null
+  const remote = state.source === 'xiaozhi'
+  const info = active && !remote ? findTrack(state.track) : null
   setCover($('now-cover'), info)
-  $('now-title').textContent = active ? (info ? info.title : state.track) : '未在播放'
+  const pending = (state.xiaozhiFetch || {}).pending
+  $('now-title').textContent = active ? (info ? info.title : state.track) : (pending ? pending : '未在播放')
   let status = { playing: '播放中', paused: '已暂停', stopped: '' }[state.status]
+  if (!active && pending) status = '小智点播 · 下载中'
+  else if (remote && status) status = '小智点播 · ' + (state.xiaozhiPaused ? '小智说完继续' : status)
   if (state.status === 'paused' && state.callPaused) status = '通话中已暂停'
   if (state.call === 'active') status = (status ? status + ' · ' : '') + 'NexCall 通话中'
   $('now-status').textContent = status
@@ -478,9 +512,9 @@ function renderFooter() {
   const label = playing ? '暂停' : (state.status === 'paused' ? '继续' : '播放')
   $('btn-toggle').title = label
   $('btn-toggle').setAttribute('aria-label', label)
-  $('btn-toggle').disabled = !state.tracks.length
+  $('btn-toggle').disabled = !state.tracks.length && !active
   $('btn-prev').disabled = $('btn-next').disabled = !state.tracks.length
-  $('btn-stop').disabled = !active
+  $('btn-stop').disabled = !active && !pending
   const mode = MODES[state.mode] || MODES.sequential
   $('btn-mode').textContent = mode.icon + ' ' + mode.short
   $('btn-mode').title = mode.label + '（点击切换）'
@@ -535,7 +569,59 @@ function stillConnecting(xz) {
   return true
 }
 
+const SERVICE_NAMES = ['信令服务器', 'NexCall 房间', '小智语音', '小智 MCP']
+
+function serviceChip(name, cls, value) {
+  const chip = document.createElement('span')
+  chip.className = 'svc ' + cls
+  chip.append(document.createElement('i'))
+  const n = document.createElement('span')
+  n.className = 'name'
+  n.textContent = name
+  const v = document.createElement('span')
+  v.className = 'val'
+  v.textContent = value
+  chip.append(n, v)
+  return chip
+}
+
+let lastServices = ''
+function renderServices() {
+  const svc = state.services || {}
+  const xz = state.xiaozhi || {}
+  let chips
+  const stale = !svc.room || svc.stale
+  if (stale) {
+    chips = SERVICE_NAMES.map((name) => [name, 'off', '未知'])
+  } else {
+    let voice
+    if (!xz.phase) voice = ['off', '未启用']
+    else if (xz.voice === false) voice = ['off', '语音已关']
+    else if (xz.connected) voice = ['ok', '在线']
+    else if (['starting', 'connecting', 'binding'].includes(xz.phase)) voice = ['wait', xz.phase === 'binding' ? '待绑定' : '连接中']
+    else voice = ['bad', '离线']
+    chips = [
+      ['信令服务器', ...(svc.signal ? ['ok', '已连接'] : ['bad', '未连接'])],
+      ['NexCall 房间', ...({ joined: ['ok', '已加入'], joining: ['wait', '加入中'] }[svc.room] || ['off', '未加入'])],
+      ['小智语音', ...voice],
+      ['小智 MCP', ...({ connected: ['ok', '在线'], connecting: ['wait', '连接中'] }[svc.mcp] || ['off', '未配置'])],
+    ]
+  }
+  const key = JSON.stringify([chips, stale])
+  if (key === lastServices) return
+  lastServices = key
+  const box = $('services')
+  box.replaceChildren(...chips.map(([name, cls, value]) => serviceChip(name, cls, value)))
+  if (stale) {
+    const note = document.createElement('div')
+    note.className = 'stale'
+    note.textContent = svc.stale ? 'device-agent 未运行（状态超过 30 秒没有更新）' : 'device-agent 未运行（没有状态文件）'
+    box.append(note)
+  }
+}
+
 function renderXiaozhi() {
+  renderServices()
   const xz = state.xiaozhi || {}
   const labels = {
     starting: '连接中',
@@ -748,20 +834,35 @@ bindLevel('mic')
 
 let announceDirtyUntil = 0
 
+let bootDirtyUntil = 0
+
 function renderAnnounce() {
-  const ann = state.announce || { enabled: true, sound: 'single' }
-  if (Date.now() <= announceDirtyUntil || document.activeElement === $('announce-sound')) return
-  $('announce-enabled').checked = !!ann.enabled
-  if (ann.sound) $('announce-sound').value = ann.sound
+  const ann = state.announce || { sound: 'single' }
+  if (Date.now() > announceDirtyUntil && document.activeElement !== $('announce-sound') && ann.sound) {
+    $('announce-sound').value = ann.sound
+  }
+  const boot = state.bootSound || { sound: 'double' }
+  if (Date.now() > bootDirtyUntil && document.activeElement !== $('boot-sound') && boot.sound) {
+    $('boot-sound').value = boot.sound
+  }
+  $('announce-preview').disabled = $('announce-sound').value === 'none'
+  $('boot-preview').disabled = $('boot-sound').value === 'none'
 }
 
 function saveAnnounce() {
   announceDirtyUntil = Date.now() + 3000
   $('announce-error').textContent = ''
-  api('/api/announce/settings', {
-    enabled: $('announce-enabled').checked,
-    sound: $('announce-sound').value,
-  }).catch((e) => { $('announce-error').textContent = e.message })
+  $('announce-preview').disabled = $('announce-sound').value === 'none'
+  api('/api/announce/settings', { sound: $('announce-sound').value })
+    .catch((e) => { $('announce-error').textContent = e.message })
+}
+
+function saveBootSound() {
+  bootDirtyUntil = Date.now() + 3000
+  $('boot-error').textContent = ''
+  $('boot-preview').disabled = $('boot-sound').value === 'none'
+  api('/api/boot-sound', { sound: $('boot-sound').value })
+    .catch((e) => { $('boot-error').textContent = e.message })
 }
 
 let onCallPage = false
@@ -942,12 +1043,17 @@ for (const input of document.querySelectorAll('#aec-checks input')) {
 $('tab-music').onclick = () => showPage('music')
 $('tab-xiaozhi').onclick = () => showPage('xiaozhi')
 $('tab-call').onclick = () => showPage('call')
-$('announce-enabled').onchange = saveAnnounce
 $('announce-sound').onchange = saveAnnounce
 $('announce-preview').onclick = () => {
   $('announce-error').textContent = ''
   api('/api/announce/preview', { sound: $('announce-sound').value })
     .catch((e) => { $('announce-error').textContent = e.message })
+}
+$('boot-sound').onchange = saveBootSound
+$('boot-preview').onclick = () => {
+  $('boot-error').textContent = ''
+  api('/api/announce/preview', { sound: $('boot-sound').value })
+    .catch((e) => { $('boot-error').textContent = e.message })
 }
 $('rec-start').onclick = () => run(() => api('/api/record/start'))
 $('rec-stop').onclick = () => run(() => api('/api/record/stop'))

@@ -57,6 +57,9 @@ sudo install -m 644 "$HERE/app.py" /opt/nexcall-music/app.py
 sudo install -m 644 "$HERE/announce.py" /opt/nexcall-music/announce.py
 sudo install -m 644 "$HERE/levels.py" /opt/nexcall-music/levels.py
 sudo install -m 644 "$HERE/record.py" /opt/nexcall-music/record.py
+sudo install -m 644 "$HERE/remote.py" /opt/nexcall-music/remote.py
+sudo install -m 644 "$HERE/boot.py" /opt/nexcall-music/boot.py
+sudo install -m 644 "$HERE/xiaozhi_status.py" /opt/nexcall-music/xiaozhi_status.py
 sudo install -m 644 "$HERE/templates/index.html" /opt/nexcall-music/templates/index.html
 sudo install -m 644 "$HERE"/sounds/*.wav /opt/nexcall-music/sounds/
 sudo chown -R "$RUN_USER" /var/lib/nexcall-music

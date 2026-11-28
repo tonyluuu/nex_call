@@ -205,8 +205,15 @@ func startClient(t *testing.T, cloud *fakeCloud) (*Client, string) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go client.Run(ctx)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		client.Run(ctx)
+	}()
 	return client, status
 }
 
@@ -243,6 +250,34 @@ func waitStatus(t *testing.T, path, phase string) Status {
 	}
 	t.Fatalf("timeout waiting for phase %s, file %s", phase, last)
 	return Status{}
+}
+
+func TestConnectedWrittenToStatus(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status")
+	c, err := New(Config{OTAURL: "http://127.0.0.1:1/", StateDir: dir, StatusFile: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func() Status {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st Status
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	c.setConnected(true)
+	if !read().Connected {
+		t.Fatal("want connected")
+	}
+	c.setConnected(false)
+	if read().Connected {
+		t.Fatal("want disconnected")
+	}
 }
 
 func waitCapture(t *testing.T, c *Client, want bool) {
@@ -283,7 +318,9 @@ func TestBindThenListenPauseAndReconnect(t *testing.T) {
 		t.Fatalf("listen %+v", listen)
 	}
 	waitCapture(t, client, true)
-	waitStatus(t, status, PhaseListening)
+	if st := waitStatus(t, status, PhaseListening); !st.Connected {
+		t.Fatalf("listening after hello should be connected %+v", st)
+	}
 
 	cloud.send(t, `{"type":"tts","state":"start","sample_rate":24000}`)
 	waitCapture(t, client, false)

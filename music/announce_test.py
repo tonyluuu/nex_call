@@ -31,6 +31,23 @@ class AnnounceTextTest(unittest.TestCase):
     def test_unknown_sound_falls_back(self):
         self.assertEqual(announce.clean_sound("nope"), "single")
         self.assertEqual(announce.clean_sound("phone"), "phone")
+        self.assertEqual(announce.clean_sound("none"), "single")
+
+    def test_choice_accepts_none(self):
+        self.assertEqual(announce.clean_choice("none", "single"), "none")
+        self.assertEqual(announce.clean_choice("low", "single"), "low")
+        self.assertEqual(announce.clean_choice(None, "double"), "double")
+
+    def test_announce_choice_migrates_old_switch(self):
+        self.assertEqual(announce.announce_choice({}), "single")
+        self.assertEqual(announce.announce_choice({"announceSound": "phone"}), "phone")
+        self.assertEqual(announce.announce_choice({"announceEnabled": False, "announceSound": "phone"}), "none")
+        self.assertEqual(announce.announce_choice({"announceEnabled": True, "announceSound": "none"}), "none")
+
+    def test_boot_choice(self):
+        self.assertEqual(announce.boot_choice({}), "double")
+        self.assertEqual(announce.boot_choice({"bootSound": "none"}), "none")
+        self.assertEqual(announce.boot_choice({"bootSound": "bogus"}), "double")
 
 
 if __name__ == "__main__":

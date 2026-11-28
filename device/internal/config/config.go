@@ -22,6 +22,8 @@ type Config struct {
 	CallTarget string
 	// CallStateFile 写出 offline / idle / active，供音乐播放器等本机程序读取；空表示不写
 	CallStateFile string
+	// DeviceStatusFile 写出信令、房间和 MCP 的连接状态，音乐页的状态栏读取；空表示不写
+	DeviceStatusFile string
 	// MusicURL 本机音乐服务，接通前用来播放来电提示；空表示不提示
 	MusicURL string
 
@@ -59,6 +61,9 @@ type Config struct {
 	XiaozhiStateDir    string
 	XiaozhiStatusFile  string
 	XiaozhiControlFile string
+	// XiaozhiMCPEndpoint 是控制台「MCP 接入点」的地址，带访问令牌。空为不注册工具。
+	XiaozhiMCPEndpoint string
+	XiaozhiMCPTestURL  string
 }
 
 func env(key, def string) string {
@@ -116,6 +121,7 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&c.CallTarget, "call-target", env("CALL_TARGET", ""), "短按提醒的 Web 用户，空为全部在线用户 [CALL_TARGET]")
 
 	fs.StringVar(&c.CallStateFile, "call-state-file", env("CALL_STATE_FILE", "/run/nexcall/call-state"), "通话状态文件，空为不写 [CALL_STATE_FILE]")
+	fs.StringVar(&c.DeviceStatusFile, "device-status-file", env("DEVICE_STATUS_FILE", "/run/nexcall/device-status"), "连接状态文件，音乐页读取，空为不写 [DEVICE_STATUS_FILE]")
 	fs.StringVar(&c.MusicURL, "music-url", env("MUSIC_URL", "http://127.0.0.1:8090"), "本机音乐服务，接通前播放来电提示；空为不提示 [MUSIC_URL]")
 
 	fs.StringVar(&c.AudioBackend, "audio-backend", env("AUDIO_BACKEND", "auto"), "auto|pulseaudio|alsa|null [AUDIO_BACKEND]")
@@ -149,6 +155,8 @@ func Load(args []string) (*Config, error) {
 	fs.StringVar(&c.XiaozhiStateDir, "xiaozhi-state-dir", env("XIAOZHI_STATE_DIR", "/var/lib/nexcall"), "小智身份和令牌目录 [XIAOZHI_STATE_DIR]")
 	fs.StringVar(&c.XiaozhiStatusFile, "xiaozhi-status-file", env("XIAOZHI_STATUS_FILE", "/run/nexcall/xiaozhi-status"), "小智状态文件，音乐页读取 [XIAOZHI_STATUS_FILE]")
 	fs.StringVar(&c.XiaozhiControlFile, "xiaozhi-control-file", env("XIAOZHI_CONTROL_FILE", "/run/nexcall/xiaozhi-control"), "音乐页写入的小智语音开关 [XIAOZHI_CONTROL_FILE]")
+	fs.StringVar(&c.XiaozhiMCPEndpoint, "xiaozhi-mcp-endpoint", env("XIAOZHI_MCP_ENDPOINT", ""), "小智控制台的 MCP 接入点，空为不注册工具 [XIAOZHI_MCP_ENDPOINT]")
+	fs.StringVar(&c.XiaozhiMCPTestURL, "xiaozhi-mcp-test-url", env("XIAOZHI_MCP_TEST_URL", ""), "play_test_music 播放的 MP3 地址 [XIAOZHI_MCP_TEST_URL]")
 
 	if err := fs.Parse(args); err != nil {
 		return nil, err

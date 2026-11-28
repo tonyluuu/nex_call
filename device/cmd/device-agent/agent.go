@@ -10,6 +10,7 @@ import (
 	"nexcall/device/internal/agent"
 	"nexcall/device/internal/announce"
 	"nexcall/device/internal/config"
+	"nexcall/device/internal/devstatus"
 	"nexcall/device/internal/gpio"
 	"nexcall/device/internal/rtc"
 	"nexcall/device/internal/signal"
@@ -40,6 +41,9 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 	}
 	defer panel.Close()
 
+	board := devstatus.New(cfg.DeviceStatusFile)
+	go board.Run(ctx)
+
 	opts := sessionOptions(cfg)
 	var voice agent.Assistant
 	if cfg.XiaozhiEnabled {
@@ -55,9 +59,27 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 		opts.Assistant = client
 		voice = client
 		slog.Info("xiaozhi enabled", "ota", cfg.XiaozhiOTAURL)
+		if cfg.XiaozhiMCPEndpoint != "" && cfg.MusicURL != "" {
+			go xiaozhi.NewMCP(xiaozhi.MCPConfig{
+				Endpoint: cfg.XiaozhiMCPEndpoint,
+				MusicURL: cfg.MusicURL,
+				TestURL:  cfg.XiaozhiMCPTestURL,
+				OnStatus: board.SetMCP,
+			}).Run(ctx)
+		}
 	}
 	join := func(url, token string) (agent.Media, error) {
 		return rtc.Join(url, token, opts)
+	}
+	var openLocal func() (agent.LocalAudio, error)
+	if voice != nil {
+		openLocal = func() (agent.LocalAudio, error) {
+			engine, err := rtc.OpenAssistantAudio(opts)
+			if err != nil {
+				return nil, err
+			}
+			return engine, nil
+		}
 	}
 	var speaker agent.Announcer
 	if cfg.MusicURL != "" {
@@ -69,6 +91,8 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 		Announce:       speaker,
 		Assistant:      voice,
 		XiaozhiControl: cfg.XiaozhiControlFile,
+		OpenLocalAudio: openLocal,
+		OnLink:         board.SetLink,
 	}, sig, join, panel, volume.New(cfg.VolumeSink, cfg.VolumeSource))
 	if cfg.CallStateFile != "" {
 		writeCallState(cfg.CallStateFile, agent.Offline)

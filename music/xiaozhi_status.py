@@ -18,10 +18,38 @@ def read_xiaozhi_status(path):
     lines = dialogue_lines(data.get("lines"))
     if not phase and not code and not lines:
         return {}
-    status = {"phase": phase, "code": code, "message": message}
+    status = {"phase": phase, "code": code, "message": message, "connected": data.get("connected") is True}
     if lines:
         status["lines"] = lines
     return status
+
+
+DEVICE_STALE_SECONDS = 30
+ROOM_STATES = ("none", "joining", "joined")
+MCP_STATES = ("off", "connecting", "connected")
+
+
+def read_device_status(path, now):
+    """读 device-agent 写的连接状态。文件缺失或损坏返回空字典；
+    超过 30 秒没刷新说明 device-agent 停了，返回 stale。now 是秒。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    updated = line_time(data.get("updated"))
+    if updated is None:
+        return {}
+    room = data.get("room") if data.get("room") in ROOM_STATES else "none"
+    mcp = data.get("mcp") if data.get("mcp") in MCP_STATES else "off"
+    return {
+        "signal": data.get("signal") is True,
+        "room": room,
+        "mcp": mcp,
+        "stale": now - updated / 1000.0 > DEVICE_STALE_SECONDS,
+    }
 
 
 def dialogue_lines(raw):

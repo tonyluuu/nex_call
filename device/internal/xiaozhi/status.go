@@ -27,10 +27,12 @@ type Line struct {
 }
 
 type Status struct {
-	Phase   string `json:"phase"`
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message,omitempty"`
-	Lines   []Line `json:"lines,omitempty"`
+	Phase string `json:"phase"`
+	// Connected 为 true 表示和小智云的语音会话已握手成功。
+	Connected bool   `json:"connected"`
+	Code      string `json:"code,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Lines     []Line `json:"lines,omitempty"`
 }
 
 func writeStatus(path string, st Status) error {

@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"nexcall/device/internal/gpio"
@@ -49,6 +50,11 @@ type Assistant interface {
 	Restart()
 }
 
+// LocalAudio 是不进房时单独给小智用的声卡，和通话不会同时打开。
+type LocalAudio interface {
+	Close()
+}
+
 type Config struct {
 	DeviceID string
 	// CallTarget 短按提醒的 Web 用户名，空表示提醒所有在线用户
@@ -59,7 +65,15 @@ type Config struct {
 	Assistant Assistant
 	// XiaozhiControl 是音乐页写的开关文件。空表示不读，语音保持打开。
 	XiaozhiControl string
+	// OpenLocalAudio 在没有通话媒体时（信令断开或进房失败）给小智打开声卡。
+	// 为空则小智只在进房后工作。
+	OpenLocalAudio func() (LocalAudio, error)
+	// OnLink 在信令连接或房间状态变化时调用。room 为 none / joining / joined。
+	OnLink func(signal bool, room string)
 }
+
+// localAudioRetry 是本地声卡打开失败后的重试间隔。
+var localAudioRetry = 10 * time.Second
 
 type State int
 
@@ -147,6 +161,11 @@ type Agent struct {
 	voiceOn        bool
 	controlSeen    bool
 	restartSeen    int
+	local          LocalAudio
+	localFailedAt  time.Time
+	linkSent       bool
+	lastSignal     bool
+	lastRoom       string
 }
 
 func New(cfg Config, sig Signaler, join JoinFunc, ind Indicator, mix Mixer) *Agent {
@@ -160,12 +179,18 @@ func New(cfg Config, sig Signaler, join JoinFunc, ind Indicator, mix Mixer) *Age
 func (a *Agent) Run(ctx context.Context, msgs <-chan signal.Message, presses <-chan gpio.Press) {
 	a.ctx = ctx
 	a.updateLED()
-	go a.watchVolume(ctx)
-	go a.watchXiaozhi(ctx)
+	a.syncAssistant()
+	a.reportLink()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); a.watchVolume(ctx) }()
+	go func() { defer wg.Done(); a.watchXiaozhi(ctx) }()
 	for {
 		select {
 		case <-ctx.Done():
 			a.closeMedia()
+			a.closeLocal()
+			wg.Wait()
 			return
 		case m := <-msgs:
 			a.onMessage(m)
@@ -214,10 +239,12 @@ func (a *Agent) onMessage(m signal.Message) {
 	case signal.EventConnected:
 		a.online = true
 		a.setState(Idle)
+		a.reportLink()
 	case signal.EventDisconnected:
 		a.online = false
 		a.closeMedia()
 		a.setState(Offline)
+		a.reportLink()
 	case "registered":
 		slog.Info("registered", "self", m.Self, "livekit", m.URL)
 		a.readVolume()
@@ -419,16 +446,50 @@ func (a *Agent) applyMute() {
 	a.syncAssistant()
 }
 
-// syncAssistant 只在语音开关打开、已经进房、没有网页用户、也没在播来电提示时让小智听。
+// syncAssistant 只在语音开关打开、没有网页用户、也没在播来电提示时让小智听。
+// 声音走通话媒体；没进房时走本地声卡，信令服务器连不上也能对话。
 func (a *Agent) syncAssistant() {
 	if a.assistant == nil {
 		return
 	}
-	if a.voiceOn && a.online && a.media != nil && a.remote == 0 && !a.holding && !a.announcing {
+	a.syncLocal()
+	inRoom := a.online && a.media != nil
+	if a.voiceOn && (inRoom || a.local != nil) && a.remote == 0 && !a.holding && !a.announcing {
 		a.assistant.Resume()
 		return
 	}
 	a.assistant.Pause()
+}
+
+// syncLocal 在没有媒体、也没在进房时打开本地声卡，否则关掉，让出声卡给通话。
+func (a *Agent) syncLocal() {
+	controlKnown := a.cfg.XiaozhiControl == "" || a.controlSeen
+	want := a.cfg.OpenLocalAudio != nil && controlKnown && a.voiceOn && a.media == nil && !a.joining
+	if !want {
+		a.closeLocal()
+		return
+	}
+	if a.local != nil || time.Since(a.localFailedAt) < localAudioRetry {
+		return
+	}
+	local, err := a.cfg.OpenLocalAudio()
+	if err != nil {
+		a.localFailedAt = time.Now()
+		slog.Warn("xiaozhi local audio", "err", err)
+		return
+	}
+	a.local = local
+	slog.Info("xiaozhi local audio opened")
+}
+
+func (a *Agent) closeLocal() {
+	if a.local == nil {
+		return
+	}
+	a.local.Close()
+	a.local = nil
+	a.localFailedAt = time.Time{}
+	slog.Info("xiaozhi local audio closed")
 }
 
 func (a *Agent) closeMedia() {
@@ -448,6 +509,26 @@ func (a *Agent) closeMedia() {
 		a.send(signal.Message{Type: "ready", Room: a.room})
 	}
 	a.syncAssistant()
+	a.reportLink()
+}
+
+// reportLink 只在信令或房间状态真的变了时通知。
+func (a *Agent) reportLink() {
+	if a.cfg.OnLink == nil {
+		return
+	}
+	room := "none"
+	switch {
+	case a.media != nil:
+		room = "joined"
+	case a.joining:
+		room = "joining"
+	}
+	if a.linkSent && a.lastSignal == a.online && a.lastRoom == room {
+		return
+	}
+	a.linkSent, a.lastSignal, a.lastRoom = true, a.online, room
+	a.cfg.OnLink(a.online, room)
 }
 
 func (a *Agent) post(ev any) {
@@ -465,6 +546,9 @@ func (a *Agent) startJoin() {
 	a.joinSeq++
 	seq := a.joinSeq
 	url, token := a.url, a.token
+	// 进房会打开声卡，先把本地那一路关掉
+	a.syncAssistant()
+	a.reportLink()
 	go func() {
 		backoff := time.Second
 		for fails := 1; ; fails++ {
@@ -502,11 +586,14 @@ func (a *Agent) onEvent(ev any) {
 		}
 		a.joining = false
 		if e.err != nil || e.media == nil {
+			a.syncAssistant()
+			a.reportLink()
 			a.send(signal.Message{Type: "join", Room: "device:" + a.cfg.DeviceID})
 			return
 		}
 		a.media = e.media
 		a.applyMute()
+		a.reportLink()
 		go func(seq int, m Media) {
 			for {
 				select {
@@ -567,6 +654,12 @@ func (a *Agent) onEvent(ev any) {
 		}
 	case xiaozhiPoll:
 		a.applyXiaozhiControl()
+		if a.local == nil && a.assistant != nil {
+			// 本地声卡打开失败时在这里按间隔重试
+			if a.syncLocal(); a.local != nil {
+				a.syncAssistant()
+			}
+		}
 	case speakerBeep:
 		a.playSpeakerBeep(e.gen)
 	case volumeDone:
