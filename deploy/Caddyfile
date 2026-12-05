@@ -1,17 +1,17 @@
 {
-	# 浏览器用 IP 访问时不发送 SNI，需要指定默认证书
-	default_sni {$PUBLIC_IP}
+	# 宝塔 Nginx 在前面终结 TLS，这里只监听本机回环端口。
+	# 站点地址写成 :8081 的 catch-all，按请求的 Host 匹配，不绑定域名。
 	auto_https off
 }
 
-https://{$PUBLIC_IP} {
-	tls /certs/fullchain.pem /certs/privkey.pem
-
+:8081 {
 	encode gzip
 
 	# 访问 /nexcall 时 重定向到 /nexcall/
+	# 注意 redir 的参数顺序是 [匹配器] <目标> <状态码>：
+	# 写成 "redir /nexcall/ permanent" 会被解析成"跳转到 permanent"，一定要带 * 匹配器。
 	handle /nexcall {
-    	redir /nexcall/ permanent
+		redir * /nexcall/ 308
 	}
 
 	# 剥掉 /nexcall 前缀后再分发，后端和 LiveKit 仍看到原来的路径
@@ -33,15 +33,5 @@ https://{$PUBLIC_IP} {
 			try_files {path} /index.html
 			file_server
 		}
-	}
-}
-
-http://{$PUBLIC_IP} {
-	handle /.well-known/acme-challenge/* {
-		root * /srv/acme
-		file_server
-	}
-	handle {
-		redir https://{host}{uri} permanent
 	}
 }

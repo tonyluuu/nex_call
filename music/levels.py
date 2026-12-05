@@ -253,3 +253,9 @@ class Pactl(object):
         for mid in mids:
             self._exec(verb, mid, "100%")
         self._exec(verb, target, "%d%%" % value)
+
+
+def read_levels(run=None):
+    """返回当前喇叭和麦克风音量百分比，供 GET /api/levels 使用。"""
+    speaker, mic = Pactl(run).get()
+    return {"speaker": speaker, "mic": mic}

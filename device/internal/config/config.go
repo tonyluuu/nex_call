@@ -38,6 +38,9 @@ type Config struct {
 	JitterMaxMs    int
 	PlaybackGain   float64
 	StatsInterval  time.Duration
+	// ConnectTimeout 等待 LiveKit ICE 连通的上限。跨公网时 STUN 探测出的 srflx
+	// 候选要几秒才冒出来，5 秒（SDK 默认）容易在进房阶段就超时。
+	ConnectTimeout time.Duration
 	// VolumeSink / VolumeSource 手动指定要调节的设备名（子串）。空则从默认设备沿 master 链找到硬件设备。
 	VolumeSink   string
 	VolumeSource string
@@ -135,6 +138,7 @@ func Load(args []string) (*Config, error) {
 	fs.IntVar(&c.JitterMaxMs, "jitter-max-ms", envInt("JITTER_MAX_MS", 300), "抖动缓冲上限 [JITTER_MAX_MS]")
 	fs.Float64Var(&c.PlaybackGain, "playback-gain", envFloat("PLAYBACK_GAIN", 1), "通话播放增益倍数，1 为原样，2 约 +6dB [PLAYBACK_GAIN]")
 	fs.DurationVar(&c.StatsInterval, "stats-interval", envDuration("STATS_INTERVAL", 10*time.Second), "通话统计日志间隔 [STATS_INTERVAL]")
+	fs.DurationVar(&c.ConnectTimeout, "connect-timeout", envDuration("CONNECT_TIMEOUT", 20*time.Second), "进房时等待 ICE 连通的上限 [CONNECT_TIMEOUT]")
 	fs.StringVar(&c.VolumeSink, "volume-sink", env("VOLUME_SINK", ""), "喇叭音量对应的 sink 名子串，空则自动找硬件设备 [VOLUME_SINK]")
 	fs.StringVar(&c.VolumeSource, "volume-source", env("VOLUME_SOURCE", ""), "麦克风音量对应的 source 名子串，空则自动找硬件设备 [VOLUME_SOURCE]")
 

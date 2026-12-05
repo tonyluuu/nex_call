@@ -28,6 +28,10 @@ type Options struct {
 	// TestTone 用 440Hz 正弦波代替麦克风，便于在没有麦克风时验证链路
 	TestTone      bool
 	StatsInterval time.Duration
+	// ConnectTimeout 是等待 ICE 连通的上限。SDK 默认只有 5 秒，但跨公网时 STUN
+	// 探测出的 srflx 候选常常要 3~4 秒才冒出来，加上连通性检查就超了 5 秒，
+	// 结果是"进房失败"而不是"慢一点"。留 20 秒更稳。
+	ConnectTimeout time.Duration
 	// Assistant 在房间空闲时收麦克风、往喇叭放小智的声音。通话进行中由它自己拒绝。
 	Assistant Assistant
 }
@@ -80,6 +84,9 @@ func Join(url, token string, opts Options) (*Session, error) {
 	if opts.StatsInterval == 0 {
 		opts.StatsInterval = 10 * time.Second
 	}
+	if opts.ConnectTimeout == 0 {
+		opts.ConnectTimeout = 20 * time.Second
+	}
 
 	s := &Session{
 		opts:    opts,
@@ -110,7 +117,10 @@ func Join(url, token string, opts Options) (*Session, error) {
 		s.doneOnce.Do(func() { close(s.done) })
 	}
 
-	room, err := lksdk.ConnectToRoomWithToken(url, token, cb, lksdk.WithAutoSubscribe(true))
+	room, err := lksdk.ConnectToRoomWithToken(url, token, cb,
+		lksdk.WithAutoSubscribe(true),
+		lksdk.WithConnectTimeout(opts.ConnectTimeout),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("connect livekit: %w", err)
 	}
@@ -182,7 +192,9 @@ func (s *Session) Close() {
 		if s.engine != nil {
 			s.engine.Close()
 		}
-		s.room.Disconnect()
+		if s.room != nil {
+			s.room.Disconnect()
+		}
 		s.doneOnce.Do(func() { close(s.done) })
 		close(s.frames)
 		s.logStats()

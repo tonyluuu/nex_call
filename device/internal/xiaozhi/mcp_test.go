@@ -111,7 +111,7 @@ func TestMCPServesToolsOverEndpoint(t *testing.T) {
 	for _, tool := range tools {
 		names = append(names, tool.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "play_test_music,stop_music" {
+	if strings.Join(names, ",") != "play_test_music,stop_music,get_speaker_volume,set_speaker_volume" {
 		t.Fatalf("tools %v", names)
 	}
 
@@ -149,12 +149,72 @@ func TestMCPReportsMusicFailure(t *testing.T) {
 	}))
 	t.Cleanup(music.Close)
 	m := NewMCP(MCPConfig{MusicURL: music.URL, TestURL: "https://example.com/a.mp3"})
-	res := m.call(context.Background(), "play_test_music")
+	res := m.call(context.Background(), "play_test_music", nil)
 	if !res.IsError || len(res.Content) != 1 {
 		t.Fatalf("%+v", res)
 	}
-	if res := NewMCP(MCPConfig{MusicURL: music.URL}).call(context.Background(), "play_test_music"); !res.IsError {
+	if res := NewMCP(MCPConfig{MusicURL: music.URL}).call(context.Background(), "play_test_music", nil); !res.IsError {
 		t.Fatalf("missing url %+v", res)
+	}
+}
+
+func TestMCPSpeakerVolume(t *testing.T) {
+	var hits []struct {
+		method string
+		body   map[string]any
+	}
+	music := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &body)
+		}
+		hits = append(hits, struct {
+			method string
+			body   map[string]any
+		}{r.Method, body})
+		if r.URL.Path != "/api/levels" {
+			http.NotFound(w, r)
+			return
+		}
+		speaker := 80.0
+		if r.Method == http.MethodPost {
+			speaker, _ = body["speaker"].(float64)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"speaker": speaker, "mic": 55})
+	}))
+	t.Cleanup(music.Close)
+	m := NewMCP(MCPConfig{MusicURL: music.URL})
+
+	got := m.call(context.Background(), "get_speaker_volume", nil)
+	if got.IsError || got.Content[0].Text != "当前喇叭音量是 80%。" {
+		t.Fatalf("get %+v", got)
+	}
+	if hits[0].method != http.MethodGet {
+		t.Fatalf("get hit %+v", hits[0])
+	}
+
+	set := m.call(context.Background(), "set_speaker_volume", json.RawMessage(`{"volume":40}`))
+	if set.IsError || set.Content[0].Text != "喇叭音量已调到 40%。" {
+		t.Fatalf("set %+v", set)
+	}
+	if hits[1].method != http.MethodPost || hits[1].body["speaker"] != float64(40) || hits[1].body["beep"] != true {
+		t.Fatalf("set hit %+v", hits[1])
+	}
+
+	before := len(hits)
+	for _, raw := range []string{"", "null", "{}", `{"volume":201}`, `{"volume":-1}`, `{"volume":40.5}`, `{"volume":"40"}`, `{"volume":true}`} {
+		var args json.RawMessage
+		if raw != "" {
+			args = json.RawMessage(raw)
+		}
+		bad := m.call(context.Background(), "set_speaker_volume", args)
+		if !bad.IsError {
+			t.Fatalf("accepted %s: %+v", raw, bad)
+		}
+	}
+	if len(hits) != before {
+		t.Fatalf("invalid volume reached music: %d hits", len(hits)-before)
 	}
 }
 

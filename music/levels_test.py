@@ -9,6 +9,7 @@ from levels import (
     parse_aec,
     parse_info,
     parse_list,
+    read_levels,
     resolve,
     rewrite_echo_line,
 )
@@ -111,6 +112,18 @@ class LevelsTest(unittest.TestCase):
             "set-source-volume usb-mic-mono 100%",
             "set-source-volume alsa_input.usb-Generic_USB_Audio-00.analog-stereo 0%",
         ])
+
+    def test_read_levels(self):
+        def run(args):
+            if args[0] == "info":
+                return PA_INFO
+            if args[0] == "list" and args[1] == "sinks":
+                return PA_SINKS
+            if args[0] == "list" and args[1] == "sources":
+                return PA_SOURCES
+            raise AssertionError(args)
+
+        self.assertEqual(read_levels(run), {"speaker": 100, "mic": 150})
 
     def test_rewrite_keeps_masters(self):
         original = "\n".join([

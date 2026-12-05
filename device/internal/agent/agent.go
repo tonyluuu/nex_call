@@ -247,6 +247,11 @@ func (a *Agent) onMessage(m signal.Message) {
 		a.reportLink()
 	case "registered":
 		slog.Info("registered", "self", m.Self, "livekit", m.URL)
+		// 服务端的音量是按信令连接保存的，重连后旧值会跟着旧连接一起丢掉。
+		// 本进程的 volumeKnown 是进程级的，不清掉的话，重连后即使音量没变
+		// 设备也不会再上报，服务端那边却是空的，网页上就一直显示不出音量。
+		a.volumeKnown = false
+		a.volumePending = false
 		a.readVolume()
 	case "set_volume":
 		a.applyVolume(m.Speaker, m.Mic)

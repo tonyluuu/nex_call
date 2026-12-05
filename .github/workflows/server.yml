@@ -63,4 +63,5 @@ jobs:
           target="$VPS_USER@$VPS_HOST"
           # 源码已经同步过去。在 VPS 上构建可复用本地镜像层，只重编有改动的 Go 代码，
           # 不必再把整份镜像经 SSH 传一遍。go.mod 未变时依赖层直接命中缓存。
-          "${ssh_cmd[@]}" "$target" 'cd /opt/nex_call/deploy && docker compose --progress plain up -d --build'
+          # Caddyfile 是 bind mount 进去的，改了内容容器不会重建，这里补一次 reload。
+          "${ssh_cmd[@]}" "$target" 'cd /opt/nex_call/deploy && docker compose --progress plain up -d --build && docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --force'

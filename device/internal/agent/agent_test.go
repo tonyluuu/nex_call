@@ -297,6 +297,25 @@ func TestVolumeReportedAndApplied(t *testing.T) {
 	}
 }
 
+// 服务端把音量挂在信令连接上，设备重连后旧值就没了，所以每次重连都必须重新上报，
+//哪怕音量本身没变。
+func TestVolumeReportedAgainAfterReconnect(t *testing.T) {
+	mix := &fakeMix{speaker: 40, mic: 55}
+	h := startWith(t, Config{DeviceID: "pi1"}, mix)
+	h.msgs <- signal.Message{Type: "registered"}
+	got := h.waitSent("volume")
+	if got.Speaker == nil || got.Mic == nil || *got.Speaker != 40 || *got.Mic != 55 {
+		t.Fatalf("reported %+v %+v", got.Speaker, got.Mic)
+	}
+
+	// 模拟重连：音量没变，但服务端是新连接，值是空的，必须再报一次
+	h.msgs <- signal.Message{Type: "registered"}
+	got = h.waitSent("volume")
+	if got.Speaker == nil || got.Mic == nil || *got.Speaker != 40 || *got.Mic != 55 {
+		t.Fatalf("after reconnect reported %+v %+v", got.Speaker, got.Mic)
+	}
+}
+
 type countingBeeper struct {
 	mu sync.Mutex
 	n  int

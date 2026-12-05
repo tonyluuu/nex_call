@@ -4,17 +4,13 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    # 只绑定回环地址，外部访问一律经宝塔 Nginx 转进来
     ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      PUBLIC_IP: ${PUBLIC_IP}
+      - "127.0.0.1:8081:8081"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./certs:/certs:ro
-      - ./acme:/srv/acme:ro
       - ../web/dist:/srv/web:ro
       - caddy_data:/data
     depends_on:
@@ -28,7 +24,7 @@ services:
     environment:
       LISTEN_ADDR: ":8080"
       DB_PATH: /data/nexcall.db
-      LIVEKIT_URL: wss://${PUBLIC_IP}/nexcall
+      LIVEKIT_URL: wss://${PUBLIC_HOST:?PUBLIC_HOST 未设置}/nexcall
       LIVEKIT_API_URL: http://host.docker.internal:7880
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
@@ -43,7 +39,9 @@ services:
     image: livekit/livekit-server:latest
     restart: unless-stopped
     network_mode: host
-    command: --config /etc/livekit.yaml --node-ip ${PUBLIC_IP}
+    # --node-ip 是 LiveKit 向客户端宣告的媒体候选地址，必须是本机公网 IP。
+    # 它只影响媒体直连，用户访问的地址由 PUBLIC_HOST（域名）决定。
+    command: --config /etc/livekit.yaml --node-ip ${PUBLIC_IP:?PUBLIC_IP 未设置}
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
     volumes:

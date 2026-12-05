@@ -69,7 +69,14 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 		}
 	}
 	join := func(url, token string) (agent.Media, error) {
-		return rtc.Join(url, token, opts)
+		s, err := rtc.Join(url, token, opts)
+		if err != nil {
+			// rtc.Join 失败时返回的是 (*rtc.Session)(nil)，直接塞进 agent.Media 接口
+			// 会变成"非 nil 的接口装着 nil 指针"，调用方判断 m != nil 会成立，
+			// 随后 m.Close() 就在 nil 指针上崩了。这里显式返回 nil 接口。
+			return nil, err
+		}
+		return s, nil
 	}
 	var openLocal func() (agent.LocalAudio, error)
 	if voice != nil {

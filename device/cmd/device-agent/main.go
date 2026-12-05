@@ -66,6 +66,7 @@ func sessionOptions(cfg *config.Config) rtc.Options {
 		PlaybackGain:   cfg.PlaybackGain,
 		TestTone:       cfg.TestTone,
 		StatsInterval:  cfg.StatsInterval,
+		ConnectTimeout: cfg.ConnectTimeout,
 	}
 }
 

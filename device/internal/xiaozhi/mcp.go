@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -166,13 +167,14 @@ func (m *MCP) handle(ctx context.Context, data []byte) (rpcReply, bool) {
 		reply.Result = map[string]any{"tools": m.tools()}
 	case "tools/call":
 		var p struct {
-			Name string `json:"name"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			reply.Error = &rpcError{Code: -32602, Message: "invalid params"}
 			break
 		}
-		reply.Result = m.call(ctx, p.Name)
+		reply.Result = m.call(ctx, p.Name, p.Arguments)
 	default:
 		reply.Error = &rpcError{Code: -32601, Message: "method not found: " + req.Method}
 	}
@@ -192,10 +194,31 @@ func (m *MCP) tools() []mcpTool {
 			Description: "停止香橙派上正在播放的音乐。用户说停止播放、别放了、关掉音乐时调用。",
 			InputSchema: empty,
 		},
+		{
+			Name:        "get_speaker_volume",
+			Description: "查询香橙派喇叭当前的系统音量。用户问现在音量多少、喇叭开多大时调用。返回 0 到 200 的百分比，100 是正常满音量，超过 100 是软件增益。",
+			InputSchema: empty,
+		},
+		{
+			Name:        "set_speaker_volume",
+			Description: "设置香橙派喇叭的系统音量。用户说把音量调到某个数、大声一点、小声一点时调用。volume 是 0 到 200 的整数，100 是正常满音量，超过 100 会更大声。用户没给具体数字时，先调用 get_speaker_volume，再把当前值加 10 或减 10（不超过 0 到 200）后调用本工具。设好后喇叭会短滴一声。",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"volume": map[string]any{
+						"type":        "integer",
+						"minimum":     0,
+						"maximum":     200,
+						"description": "喇叭音量百分比，0 到 200",
+					},
+				},
+				"required": []string{"volume"},
+			},
+		},
 	}
 }
 
-func (m *MCP) call(ctx context.Context, name string) toolResult {
+func (m *MCP) call(ctx context.Context, name string, arguments json.RawMessage) toolResult {
 	slog.Info("xiaozhi mcp tool", "name", name)
 	switch name {
 	case "play_test_music":
@@ -203,51 +226,124 @@ func (m *MCP) call(ctx context.Context, name string) toolResult {
 			return toolFailure("没有配置测试音乐地址。")
 		}
 		body := map[string]string{"url": m.cfg.TestURL, "title": "测试音乐"}
-		if err := m.post(ctx, "/api/xiaozhi/play_url", body); err != nil {
+		if _, err := m.post(ctx, "/api/xiaozhi/play_url", body); err != nil {
 			slog.Warn("xiaozhi mcp play", "err", err)
 			return toolFailure("音乐服务没有响应，暂时放不了。")
 		}
 		return toolSuccess("测试音乐正在加载，几秒后在香橙派上开始播放。")
 	case "stop_music":
-		if err := m.post(ctx, "/api/stop", nil); err != nil {
+		if _, err := m.post(ctx, "/api/stop", nil); err != nil {
 			slog.Warn("xiaozhi mcp stop", "err", err)
 			return toolFailure("音乐服务没有响应，没能停止。")
 		}
 		return toolSuccess("音乐已停止。")
+	case "get_speaker_volume":
+		body, err := m.get(ctx, "/api/levels")
+		if err != nil {
+			slog.Warn("xiaozhi mcp volume", "err", err)
+			return toolFailure("音乐服务没有响应，读不到音量。")
+		}
+		level, ok := speakerLevel(body)
+		if !ok {
+			return toolFailure("音乐服务没有返回喇叭音量。")
+		}
+		return toolSuccess(fmt.Sprintf("当前喇叭音量是 %d%%。", level))
+	case "set_speaker_volume":
+		level, err := parseSpeakerVolume(arguments)
+		if err != nil {
+			return toolFailure("音量需要是 0 到 200 的整数。")
+		}
+		body, err := m.post(ctx, "/api/levels", map[string]any{"speaker": level, "beep": true})
+		if err != nil {
+			slog.Warn("xiaozhi mcp volume", "err", err)
+			return toolFailure("音乐服务没有响应，没能调节音量。")
+		}
+		applied, ok := speakerLevel(body)
+		if !ok {
+			return toolFailure("音乐服务没有返回喇叭音量。")
+		}
+		return toolSuccess(fmt.Sprintf("喇叭音量已调到 %d%%。", applied))
 	default:
 		return toolFailure("没有这个工具：" + name)
 	}
 }
 
-func (m *MCP) post(ctx context.Context, path string, body any) error {
+// parseSpeakerVolume 只接受 0 到 200 的整数。缺参数、小数或超出范围都拒绝，避免悄悄改成别的音量。
+func parseSpeakerVolume(raw json.RawMessage) (int, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, fmt.Errorf("missing volume")
+	}
+	var args struct {
+		Volume json.RawMessage `json:"volume"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || len(args.Volume) == 0 || string(args.Volume) == "null" {
+		return 0, fmt.Errorf("missing volume")
+	}
+	var n float64
+	if err := json.Unmarshal(args.Volume, &n); err != nil || math.IsNaN(n) || n != math.Trunc(n) || n < 0 || n > 200 {
+		return 0, fmt.Errorf("volume out of range")
+	}
+	return int(n), nil
+}
+
+func speakerLevel(body map[string]any) (int, bool) {
+	if body == nil {
+		return 0, false
+	}
+	n, ok := body["speaker"].(float64)
+	if !ok || math.IsNaN(n) || n != math.Trunc(n) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func (m *MCP) get(ctx context.Context, path string) (map[string]any, error) {
+	return m.exchange(ctx, http.MethodGet, path, nil)
+}
+
+func (m *MCP) post(ctx context.Context, path string, body any) (map[string]any, error) {
+	return m.exchange(ctx, http.MethodPost, path, body)
+}
+
+func (m *MCP) exchange(ctx context.Context, method, path string, body any) (map[string]any, error) {
 	if m.cfg.MusicURL == "" {
-		return fmt.Errorf("music url not set")
+		return nil, fmt.Errorf("music url not set")
 	}
 	var payload io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		payload = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.cfg.MusicURL+path, payload)
+	req, err := http.NewRequestWithContext(ctx, method, m.cfg.MusicURL+path, payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := m.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("music status %d", resp.StatusCode)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("music status %d", resp.StatusCode)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func toolSuccess(text string) toolResult {

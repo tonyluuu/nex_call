@@ -12,3 +12,9 @@ deploy/.env
 deploy/certs/
 deploy/acme/
 deploy/lego/
+
+# 设备端真实配置：含 DEVICE_SECRET，只提交 .example 模板
+deploy/device/device.env
+
+# WorkBuddy 项目记忆：含部署环境的账号口令，不入库
+.workbuddy/memory/

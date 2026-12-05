@@ -1,6 +1,8 @@
 # NexCall：香橙派 Zero2 与浏览器实时语音通话
 
-基于 WebRTC 的全双工语音通话。腾讯云 VPS 上运行 LiveKit（SFU，内置 TURN）、业务服务 call-server 和 Caddy；香橙派 Zero2 运行 device-agent；浏览器和手机直接打开网页通话。服务端只用公网 IP + HTTPS，不需要域名。
+基于 WebRTC 的全双工语音通话。服务器上运行 LiveKit（SFU，内置 TURN）、业务服务 call-server 和 Caddy；香橙派 Zero2 运行 device-agent；浏览器和手机直接打开网页通话。服务端用域名 + HTTPS，域名解析到服务器公网 IP；换机器时只改 DNS 解析，客户端配置都不用动。
+
+链路：客户端 → 宝塔 Nginx（443，终结 TLS，证书由面板申请和续期）→ Caddy（`127.0.0.1:8081`，做 `/nexcall` 路径分发和前端静态页）→ call-server / LiveKit。媒体流和 TURN 直连公网 IP，不经过这两层代理。
 
 ```
 nex_call/
@@ -8,35 +10,30 @@ nex_call/
   device/   device-agent（Go，arm64）：PipeWire 或 PulseAudio 音频 + Opus + LiveKit，按键/LED，断线重连；房间空闲时可连官方小智云
   web/      网页端（Vite + TypeScript + livekit-client）：通话、通话记录、管理
   music/    香橙派本地网页（Flask，:8090）：音乐播放、小智AI、通话设置
-  deploy/   docker-compose、Caddyfile、livekit.yaml、IP 证书脚本；device/ 下是香橙派的配置和脚本
+  deploy/   docker-compose、Caddyfile、livekit.yaml、宝塔站点配置模板、新机初始化脚本；device/ 下是香橙派的配置和脚本
 ```
 
-## 一、服务端部署（腾讯云 VPS）
+## 一、服务端部署
 
-1. 准备：Docker + Docker Compose；绑定弹性公网 IP（EIP）。
+1. 准备：Docker + Docker Compose；一个域名（例如 `call.example.com`），A 记录解析到服务器公网 IP。
 2. 安全组放通：TCP 80、443、7881；UDP 7882、3478。7880、8080 不要对公网开放。
    如果 LiveKit 日志显示有客户端走 TURN 中继，再放通 UDP 30000-30100。
 3. 内核参数（LiveKit 推荐）：
    ```bash
    echo 'net.core.rmem_max=5000000' | sudo tee /etc/sysctl.d/60-livekit.conf && sudo sysctl --system
    ```
-4. 拷贝仓库到 `/opt/nex_call`，构建网页（在 VPS 或本地均可，产物在 `web/dist`）：
+4. 拷贝仓库到 `/opt/nex_call`，构建网页（在服务器或本地均可，产物在 `web/dist`）：
    ```bash
    cd web && npm ci && npm run build
    ```
-5. 配置并签发证书：
+5. 准备配置并启动：
    ```bash
    cd deploy
-   cp .env.example .env    # 填写 PUBLIC_IP、ACME_EMAIL、LIVEKIT_API_KEY/SECRET、SESSION_SECRET
-   ./cert-renew.sh         # 先放自签名占位证书，启动 Caddy，再通过 HTTP-01 签发 Let's Encrypt IP 证书
+   cp .env.example .env    # 填写 PUBLIC_HOST、PUBLIC_IP、LIVEKIT_API_KEY/SECRET、SESSION_SECRET
    docker compose up -d --build
    ```
-   `ACME_EMAIL` 必须是真实邮箱，不能用 `example.com`。签不到 IP 证书时执行 `./cert-renew.sh --self-signed` 兜底（浏览器首次访问需手动信任）。
-   80/443 必须空闲给 Caddy：本机已有宝塔 Nginx 时见「六、服务端部署排错」。
-6. 证书约 6 天有效，加定时续期：
-   ```bash
-   echo '17 */12 * * * /opt/nex_call/deploy/cert-renew.sh >> /var/log/nexcall-cert.log 2>&1' | crontab -
-   ```
+6. 在宝塔面板里配站点和证书（见下面「宝塔面板配置」）：
+   添加站点 → 用 `deploy/nginx/nexcall-site.conf` 的 server 块替换站点配置 → 申请 Let's Encrypt 证书。
 7. 添加网页用户和设备：
    ```bash
    docker compose exec call-server call-server user add alice          # 交互输入密码
@@ -44,19 +41,32 @@ nex_call/
    docker compose exec call-server call-server device add pi1 客厅      # 输出 DEVICE_ID / DEVICE_SECRET，只显示一次
    ```
    已有用户改角色：`call-server user role alice admin`。
-8. 浏览器访问 `https://<公网IP>/nexcall/`。登录后能看到设备、在线用户和进行中的通话。根路径 `/` 不会跳转。
+8. 浏览器访问 `https://<域名>/nexcall/`。登录后能看到设备、在线用户和进行中的通话。根路径 `/` 不会跳转。
 
 网页、接口、信令和 LiveKit 都挂在 `/nexcall` 下。香橙派的 `SERVER_URL` 也要带这个前缀。
 
+换服务器（迁到新机器、新 IP）见 [`deploy/MIGRATION.md`](deploy/MIGRATION.md)，新机初始化用 `sudo ./deploy/bootstrap-host.sh --host <域名>`。
+
+### 宝塔面板配置
+
+1. **网站 → 添加站点**：域名填 `<域名>`，PHP 版本选「纯静态」，根目录 `/www/wwwroot/<域名>`。
+2. **网站 → 配置文件**：把 `deploy/nginx/nexcall-site.conf` 里的 `server` 块贴进去，替换默认配置，
+   并把 `server_name` 改成实际域名。
+   不要用面板的「反向代理」UI——它生成的 `proxy_pass` 不带尾斜杠，剥不掉 `/nexcall` 前缀，接口会全部 404。
+3. **网站 → SSL → Let's Encrypt**：申请证书（宝塔自己在 80 上应答 HTTP-01 校验），签完开启强制 HTTPS。
+   证书续期由宝塔负责，不用再配定时任务。
+
+改完在面板保存会自动重载 Nginx，也可以手动 `/www/server/nginx/sbin/nginx -t && /www/server/nginx/sbin/nginx -s reload`。
+
 ### 自动部署
 
-首次部署仍按上面 1–8 步完成：VPS 上要先有 Docker、`/opt/nex_call/deploy/.env` 和证书，SSH 用户要能写 `/opt/nex_call` 并执行 `docker`。之后三条工作流按改动的目录分别运行，也可以在 Actions 页手动运行其中一条：
+首次部署仍按上面 1–8 步完成：服务器上要先有 Docker、`/opt/nex_call/deploy/.env`，SSH 用户要能写 `/opt/nex_call` 并执行 `docker`。之后三条工作流按改动的目录分别运行，也可以在 Actions 页手动运行其中一条：
 
 - `web`：`web/` 有变更时构建网页，只同步 `web/dist`。Caddy 直接读这个目录，不重编镜像、不重启容器。
-- `server`：`server/` 或 `deploy/`（不含 `deploy/device/`）有变更时，把源码同步到 VPS（排除 `.env`、`certs/`、`acme/`、`lego/`），再在 VPS 上 `docker compose up -d --build`。镜像层缓存在 VPS 本地，依赖没变时只重编 Go 代码。
-- `device`：见第二节。只打包二进制，不连接 VPS。
+- `server`：`server/` 或 `deploy/`（不含 `deploy/device/`）有变更时，把源码同步到服务器（排除 `.env`），再在服务器上 `docker compose up -d --build`，并 reload 一次 Caddy 让新的 Caddyfile 生效。镜像层缓存在服务器本地，依赖没变时只重编 Go 代码。
+- `device`：见第二节。只打包二进制，不连接服务器。
 
-`web` 和 `server` 同时触发时会排队，避免两次部署一起写 VPS。两条都不修改 `.env`、证书、SQLite 数据卷，也不改安全组或续期 crontab。
+`web` 和 `server` 同时触发时会排队，避免两次部署一起写服务器。两条都不修改 `.env`、证书、SQLite 数据卷，也不改安全组。
 
 仓库 Secrets（`web` 和 `server` 共用）：
 
@@ -93,7 +103,7 @@ nex_call/
 3. 安装为 systemd 服务并填写配置：
    ```bash
    ./install.sh
-   sudo nano /etc/nexcall/device.env     # SERVER_URL=https://<公网IP>/nexcall、DEVICE_ID、DEVICE_SECRET
+   sudo nano /etc/nexcall/device.env     # SERVER_URL=https://<域名>/nexcall、DEVICE_ID、DEVICE_SECRET
    sudo systemctl restart device-agent && journalctl -u device-agent -f
    ```
    也可以不下载部署包，在源码的 `deploy/device/` 里执行同样的脚本。二进制另外准备：
@@ -115,7 +125,7 @@ nex_call/
 # 服务器上签一个 Token
 docker compose exec call-server call-server token test-room device:pi1
 # 香橙派上直连，-test-tone 用 440Hz 测试音代替麦克风
-device-agent -livekit-url wss://<公网IP>/nexcall -token <TOKEN> [-test-tone]
+device-agent -livekit-url wss://<域名>/nexcall -token <TOKEN> [-test-tone]
 ```
 
 ### 香橙派音乐与通话设置（可选）
@@ -222,52 +232,63 @@ device-agent 每 10 秒打印一次 `call stats`：收发包数、丢包、FEC �
 
 ## 五、常见问题
 
-- 网页提示"不是 HTTPS"：浏览器只在 HTTPS 或 localhost 下开放麦克风，必须通过 `https://<公网IP>/nexcall/` 访问。
-- 从旧版升级：推送到 `main` 后，`web/` 的变更只更新网页，`server/` 或 `deploy/`（不含 `deploy/device/`）的变更才重建 call-server。香橙派下载 `device` 工作流的 `nexcall-device-linux-arm64`（Ubuntu 18.04 和 bookworm 都能用），解压后执行 `./install.sh`。只换二进制、脚本没变时也可以 `sudo systemctl restart device-agent`。`SERVER_URL` 须为 `https://<公网IP>/nexcall`。需要管理员时执行 `call-server user role <用户名> admin`。旧的一对一振铃呼叫不再使用。
+- 网页提示"不是 HTTPS"：浏览器只在 HTTPS 或 localhost 下开放麦克风，必须通过 `https://<域名>/nexcall/` 访问。
+- 从旧版升级：推送到 `main` 后，`web/` 的变更只更新网页，`server/` 或 `deploy/`（不含 `deploy/device/`）的变更才重建 call-server。香橙派下载 `device` 工作流的 `nexcall-device-linux-arm64`（Ubuntu 18.04 和 bookworm 都能用），解压后执行 `./install.sh`。只换二进制、脚本没变时也可以 `sudo systemctl restart device-agent`。`SERVER_URL` 须为 `https://<域名>/nexcall`。需要管理员时执行 `call-server user role <用户名> admin`。旧的一对一振铃呼叫不再使用。
 - 能登录但通话无声：检查安全组是否放通 UDP 7882 / TCP 7881，以及 LiveKit 日志里的 `nodeIP` 是否为公网 IP。
 - 设备一直重连并提示 `unauthorized`：`DEVICE_SECRET` 不对，重新执行 `call-server device add` 生成新密钥。
-- 自签名证书兜底时：把服务器的 `deploy/certs/fullchain.pem` 拷到香橙派，在 `device.env` 里设置 `CA_CERT`。
+- 网页能打开但接口全 404：宝塔站点用了面板的「反向代理」UI，`proxy_pass` 没带尾斜杠，`/nexcall` 前缀没剥掉。改成 `deploy/nginx/nexcall-site.conf` 里的写法。
 
 ## 六、服务端部署排错
 
-腾讯云 VPS（含宝塔）首次部署时踩过的问题。`server/Dockerfile` 的 `GOPROXY`、`cert-renew.sh` 的 `/.lego` 和 `--disable-cn` 已写进仓库，按当前脚本部署即可。
+宝塔前置反代模式下踩过的问题。
+
+### 接口 404 / 页面打不开
+
+先分清是哪一层的问题：
+
+```bash
+# 1. Caddy 活吗
+curl -s http://127.0.0.1:8081/nexcall/healthz        # 期望 ok
+# 2. Nginx 能转到 Caddy 吗
+curl -s -H 'Host: <域名>' http://127.0.0.1:8081/healthz
+# 3. Nginx 自己的错误日志
+tail -50 /www/wwwlogs/<域名>.error.log
+```
+
+`proxy_pass http://127.0.0.1:8081;` 末尾的斜杠不能少：少了就剥不掉 `/nexcall` 前缀，`/nexcall/api/login` 会变成 `/nexcall/api/login` 发给 call-server，路由表里没有这个路径。
+
+### 通话中途断线
+
+宝塔站点的 `proxy_read_timeout` 默认 60 秒，信令是长连接，60 秒没数据就被掐断。站点配置里要有：
+
+```nginx
+proxy_read_timeout 3600s;
+proxy_send_timeout 3600s;
+```
 
 ### 宝塔 Nginx 占用 80/443
 
-Caddy 必须独占 TCP 80（HTTP-01）和 443（HTTPS）。宝塔的 Nginx 路径是 `/www/server/nginx/`，**不是** systemd 服务，所以 `systemctl stop nginx` 不会停掉它：
+这套部署就是要 Nginx 占着 80/443，它在前面终结 TLS，Caddy 只监听 `127.0.0.1:8081`。两者不冲突。
+
+但宝塔的 Nginx **不是** systemd 服务，`systemctl stop nginx` 停不掉它：
 
 ```bash
 ss -lntup | grep -E ':80|:443'
 ps -ef | grep '[n]ginx'
-# master 若为 /www/server/nginx/sbin/nginx，用宝塔自己的方式停：
-/etc/init.d/nginx stop
-# 或 /www/server/nginx/sbin/nginx -s stop
-# 并在宝塔面板里停止 Nginx，防止开机再拉起
+/etc/init.d/nginx stop                                   # 或 /www/server/nginx/sbin/nginx -s stop
+update-rc.d nginx disable                                # 关开机自启
 ```
 
-这台机上还有别的网站时不要抢端口，应改成 Nginx 反代，或换一台只跑 NexCall 的机器。停干净后应看到 `docker-proxy` 在听 80/443，而不是 `nginx`。
+如果这台机器上的 Nginx 要停掉（比如换成纯 Caddy 直连 443），面板里也要点停止并关掉「进程守护」，否则它会自动把 Nginx 拉起来。
 
-### `./cert-renew.sh` 卡在构建 call-server
+### `docker compose up` 卡在构建 call-server
 
-脚本为了起 Caddy 会 `docker compose up -d caddy`，Caddy 依赖 call-server，于是先编镜像。国内 VPS 访问 `proxy.golang.org` 经常极慢或一直挂起，日志停在 `RUN go mod download` 十几分钟，网卡 `rxkB/s` 只有约 1KB。Ctrl+C 后确认 `server/Dockerfile` 里有 `ENV GOPROXY=https://goproxy.cn,direct`，再 `docker compose build call-server`。BuildKit 构建时 `docker ps -a` 可能是空的，这是正常的。
-
-### lego 报 `mount ... /lego: not a directory`
-
-`goacme/lego` 镜像里 `/lego` 是入口二进制，不是目录。数据目录必须挂到 `/.lego`，并用 `--path /.lego`。可自检：
-
-```bash
-docker run --rm --entrypoint ls goacme/lego:v4.28.1 -l /lego
-# 应看到一个约 64MB 的可执行文件
-```
-
-### `contact email has forbidden domain "example.com"`
-
-Let's Encrypt 拒收 `example.com` 邮箱。改 `deploy/.env` 里的 `ACME_EMAIL` 为真实邮箱后再跑脚本。`.env.example` 里的地址只是占位。
-
-### `CSR contains IP address in Common Name`
-
-HTTP-01 已经通过、卡在 finalize：Let's Encrypt 不允许把 IP 写进 CSR 的 CN，IP 只能在 SAN。`lego run/renew` 必须带 `--disable-cn`（v4.25+）。
+国内服务器访问 `proxy.golang.org` 经常极慢或一直挂起，日志停在 `RUN go mod download` 十几分钟，网卡 `rxkB/s` 只有约 1KB。Ctrl+C 后确认 `server/Dockerfile` 里有 `ENV GOPROXY=https://goproxy.cn,direct`，再 `docker compose build call-server`。BuildKit 构建时 `docker ps -a` 可能是空的，这是正常的。
 
 ### `.env` 各项用途
 
-签发证书真正用到的是 `PUBLIC_IP`（证书 SAN / Caddy 站点名 / LiveKit `--node-ip`）和 `ACME_EMAIL`。`LIVEKIT_API_KEY`、`LIVEKIT_API_SECRET`、`SESSION_SECRET` 给 `docker compose` 用，和 ACME 无关，但写在同一份 `.env` 里，部署时一起填。
+- `PUBLIC_HOST`：对外域名。LiveKit 信令地址（`wss://<域名>/nexcall`）用它，客户端拿到的就是这个地址；宝塔站点的 `server_name` 也要和它一致。
+- `PUBLIC_IP`：本机公网 IP，只给 LiveKit 宣告 ICE 候选地址（`--node-ip`）用，不影响用户访问的地址。换机器换 IP 后要改这一项。
+- `LIVEKIT_API_KEY`、`LIVEKIT_API_SECRET`、`SESSION_SECRET`：给 `docker compose` 用，部署时一起填。
+
+证书不在 `.env` 里，由宝塔面板管理。

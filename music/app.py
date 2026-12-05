@@ -22,6 +22,7 @@ from levels import (
     AEC_KEYS,
     Pactl,
     echo_masters,
+    read_levels,
     format_aec,
     parse_aec,
     parse_list,
@@ -1298,6 +1299,13 @@ def beep():
         log.warning("volume beep: %s", exc)
         return jsonify(played=False)
     return jsonify(played=True)
+
+
+@app.get("/api/levels")
+def levels_get():
+    def run():
+        return jsonify(read_levels())
+    return _audio_call(run)
 
 
 @app.post("/api/levels")
